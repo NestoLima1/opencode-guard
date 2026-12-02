@@ -1,0 +1,33 @@
+{
+  "name": "opencode-clef-guard",
+  "version": "0.1.0",
+  "description": "Auto Mode permission evaluator for OpenCode v2 using Cloudflare Clef on Ollama Cloud (/v1/systemone)",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "tsc && node --test dist/test/*.test.js",
+    "smoke": "tsc && node dist/smoke.js"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": "^2.4.0",
+    "effect": "^4.0.0"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.4.3",
+    "@types/node": "^22.0.0",
+    "effect": "4.1.0",
+    "typescript": "^5.8.0"
+  }
+}

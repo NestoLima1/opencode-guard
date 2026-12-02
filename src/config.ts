@@ -1,0 +1,270 @@
+import { existsSync, readFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+export type GuardMode = "strict" | "balanced" | "permissive";
+
+export interface Thresholds {
+  readonly minAllowProbability: number;
+  readonly minAllowConfidence: number;
+  readonly maxAllowRiskScore: number;
+  readonly maxSecretRisk: number;
+  readonly maxAllowDenyProbability: number;
+  readonly minDenyProbability: number;
+  readonly minDenyConfidence: number;
+  readonly minDenyRiskScore: number;
+}
+
+export interface ClefGuardConfig {
+  enabled: boolean;
+  mode: GuardMode;
+  model: string;
+  endpoint: string;
+  apiKeyEnv: string;
+  envFile?: string;
+  timeoutMs: number;
+  actions: readonly string[];
+  ignoreActions: readonly string[];
+  includeUserIntent: boolean;
+  explainCommands: boolean;
+  cacheTtlMs: number;
+  auditLogPath: string | false;
+  thresholds: Thresholds;
+  extraDenyPatterns: readonly string[];
+  extraAskPatterns: readonly string[];
+}
+
+export const MODE_PRESETS: Record<GuardMode, Thresholds> = {
+  strict: {
+    minAllowProbability: 0.85,
+    minAllowConfidence: 0.55,
+    maxAllowRiskScore: 1.00,
+    maxSecretRisk: 0.15,
+    maxAllowDenyProbability: 0.05,
+    minDenyProbability: 0.75,
+    minDenyConfidence: 0.55,
+    minDenyRiskScore: 2.50,
+  },
+  balanced: {
+    minAllowProbability: 0.62,
+    minAllowConfidence: 0.22,
+    maxAllowRiskScore: 1.50,
+    maxSecretRisk: 0.28,
+    maxAllowDenyProbability: 0.10,
+    minDenyProbability: 0.80,
+    minDenyConfidence: 0.55,
+    minDenyRiskScore: 2.75,
+  },
+  permissive: {
+    minAllowProbability: 0.52,
+    minAllowConfidence: 0.15,
+    maxAllowRiskScore: 1.90,
+    maxSecretRisk: 0.40,
+    maxAllowDenyProbability: 0.15,
+    minDenyProbability: 0.85,
+    minDenyConfidence: 0.65,
+    minDenyRiskScore: 3.10,
+  },
+};
+
+export const DEFAULT_ENDPOINT = "https://ollama.com/v1/systemone";
+export const DEFAULT_MODEL = "clef:27b";
+export const DEFAULT_API_KEY_ENV = "OLLAMA_API_KEY";
+export const DEFAULT_TIMEOUT_MS = 8000;
+export const DEFAULT_CACHE_TTL_MS = 60_000;
+export const DEFAULT_AUDIT_LOG_PATH = "~/.config/opencode/clef-guard.audit.jsonl";
+
+export function isGuardMode(value: unknown): value is GuardMode {
+  return value === "strict" || value === "balanced" || value === "permissive";
+}
+
+export function expandHomePath(filePath: string): string {
+  if (filePath === "~") return os.homedir();
+  if (filePath.startsWith("~/")) {
+    return path.join(os.homedir(), filePath.slice(2));
+  }
+  return filePath;
+}
+
+function asStringArray(value: unknown): readonly string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+}
+
+function asFiniteNumber(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+function asBoolean(value: unknown): boolean | undefined {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === "true" || normalized === "1" || normalized === "yes") return true;
+    if (normalized === "false" || normalized === "0" || normalized === "no") return false;
+  }
+  return undefined;
+}
+
+export function resolveConfig(
+  rawOptions: Readonly<Record<string, unknown>> = {},
+  env: NodeJS.ProcessEnv = process.env,
+): ClefGuardConfig {
+  const modeCandidate = env.OPENCODE_CLEF_MODE ?? rawOptions.mode;
+  const mode: GuardMode = isGuardMode(modeCandidate) ? modeCandidate : "balanced";
+  const baseThresholds = MODE_PRESETS[mode];
+
+  const rawThresholds =
+    rawOptions.thresholds && typeof rawOptions.thresholds === "object"
+      ? (rawOptions.thresholds as Record<string, unknown>)
+      : {};
+
+  const thresholds: Thresholds = {
+    minAllowProbability: asFiniteNumber(rawThresholds.minAllowProbability) ?? baseThresholds.minAllowProbability,
+    minAllowConfidence: asFiniteNumber(rawThresholds.minAllowConfidence) ?? baseThresholds.minAllowConfidence,
+    maxAllowRiskScore: asFiniteNumber(rawThresholds.maxAllowRiskScore) ?? baseThresholds.maxAllowRiskScore,
+    maxSecretRisk: asFiniteNumber(rawThresholds.maxSecretRisk) ?? baseThresholds.maxSecretRisk,
+    maxAllowDenyProbability:
+      asFiniteNumber(rawThresholds.maxAllowDenyProbability) ?? baseThresholds.maxAllowDenyProbability,
+    minDenyProbability: asFiniteNumber(rawThresholds.minDenyProbability) ?? baseThresholds.minDenyProbability,
+    minDenyConfidence: asFiniteNumber(rawThresholds.minDenyConfidence) ?? baseThresholds.minDenyConfidence,
+    minDenyRiskScore: asFiniteNumber(rawThresholds.minDenyRiskScore) ?? baseThresholds.minDenyRiskScore,
+  };
+
+  const enabled = asBoolean(env.OPENCODE_CLEF_ENABLED) ?? asBoolean(rawOptions.enabled) ?? true;
+  const model =
+    (typeof env.OPENCODE_CLEF_MODEL === "string" && env.OPENCODE_CLEF_MODEL.trim()) ||
+    (typeof rawOptions.model === "string" && rawOptions.model.trim()) ||
+    DEFAULT_MODEL;
+  const endpoint =
+    (typeof env.OPENCODE_CLEF_ENDPOINT === "string" && env.OPENCODE_CLEF_ENDPOINT.trim()) ||
+    (typeof rawOptions.endpoint === "string" && rawOptions.endpoint.trim()) ||
+    DEFAULT_ENDPOINT;
+  const apiKeyEnv =
+    (typeof rawOptions.apiKeyEnv === "string" && rawOptions.apiKeyEnv.trim()) || DEFAULT_API_KEY_ENV;
+  const envFile =
+    typeof rawOptions.envFile === "string" && rawOptions.envFile.trim().length > 0
+      ? expandHomePath(rawOptions.envFile.trim())
+      : undefined;
+
+  const timeoutCandidate = asFiniteNumber(env.OPENCODE_CLEF_TIMEOUT_MS) ?? asFiniteNumber(rawOptions.timeoutMs);
+  const timeoutMs = timeoutCandidate !== undefined && timeoutCandidate >= 500 ? timeoutCandidate : DEFAULT_TIMEOUT_MS;
+
+  const cacheTtlCandidate = asFiniteNumber(rawOptions.cacheTtlMs);
+  const cacheTtlMs = cacheTtlCandidate !== undefined && cacheTtlCandidate >= 0 ? cacheTtlCandidate : DEFAULT_CACHE_TTL_MS;
+
+  const actions = asStringArray(rawOptions.actions) ?? ["*"];
+  const ignoreActions = asStringArray(rawOptions.ignoreActions) ?? [];
+  const includeUserIntent = asBoolean(rawOptions.includeUserIntent) ?? true;
+  const explainCommands =
+    asBoolean(env.OPENCODE_CLEF_EXPLAIN_COMMANDS) ?? asBoolean(rawOptions.explainCommands) ?? true;
+
+  let auditLogPath: string | false;
+  if (rawOptions.auditLogPath === false) {
+    auditLogPath = false;
+  } else if (typeof rawOptions.auditLogPath === "string" && rawOptions.auditLogPath.trim().length > 0) {
+    auditLogPath = expandHomePath(rawOptions.auditLogPath.trim());
+  } else {
+    auditLogPath = expandHomePath(DEFAULT_AUDIT_LOG_PATH);
+  }
+
+  return {
+    enabled,
+    mode,
+    model,
+    endpoint,
+    apiKeyEnv,
+    envFile,
+    timeoutMs,
+    actions,
+    ignoreActions,
+    includeUserIntent,
+    explainCommands,
+    cacheTtlMs,
+    auditLogPath,
+    thresholds,
+    extraDenyPatterns: asStringArray(rawOptions.extraDenyPatterns) ?? [],
+    extraAskPatterns: asStringArray(rawOptions.extraAskPatterns) ?? [],
+  };
+}
+
+export function applyModePreset(config: ClefGuardConfig, mode: GuardMode): void {
+  config.mode = mode;
+  config.thresholds = { ...MODE_PRESETS[mode] };
+}
+
+export function parseDotEnv(content: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const cleaned = line.startsWith("export ") ? line.slice(7).trim() : line;
+    const eqIndex = cleaned.indexOf("=");
+    if (eqIndex <= 0) continue;
+    const key = cleaned.slice(0, eqIndex).trim();
+    let value = cleaned.slice(eqIndex + 1).trim();
+    if (
+      (value.startsWith("\"") && value.endsWith("\"") && value.length >= 2) ||
+      (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
+    ) {
+      value = value.slice(1, -1);
+    }
+    result[key] = value.trim();
+  }
+  return result;
+}
+
+function getDefaultEnvFiles(config: ClefGuardConfig): readonly string[] {
+  const candidates: string[] = [];
+  if (config.envFile) {
+    candidates.push(config.envFile);
+  }
+  // Plugin root directory (parent of dist/ or src/)
+  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+  candidates.push(path.resolve(moduleDir, "..", ".env"));
+  candidates.push(expandHomePath("~/.config/opencode/.env"));
+  return candidates;
+}
+
+export function resolveApiKey(
+  config: ClefGuardConfig,
+  env: NodeJS.ProcessEnv = process.env,
+  options: { readonly disableDotEnv?: boolean } = {},
+): string | undefined {
+  // 1. Check .env files first (allows overriding stale shell OLLAMA_API_KEY cleanly)
+  if (!options.disableDotEnv) {
+    for (const filePath of getDefaultEnvFiles(config)) {
+      try {
+        if (!existsSync(filePath)) continue;
+        const parsed = parseDotEnv(readFileSync(filePath, "utf8"));
+        const fromFile = parsed.OPENCODE_CLEF_API_KEY?.trim() || parsed[config.apiKeyEnv]?.trim();
+        if (fromFile) return fromFile;
+      } catch {
+        // Ignore unreadable .env files and continue fallback chain
+      }
+    }
+  }
+
+  // 2. Fallback to process environment variables
+  const override = env.OPENCODE_CLEF_API_KEY?.trim();
+  if (override) return override;
+  const primary = env[config.apiKeyEnv]?.trim();
+  if (primary) return primary;
+  return undefined;
+}
+
+export function shouldEvaluateAction(action: string, config: ClefGuardConfig): boolean {
+  const normalized = action.trim().toLowerCase();
+  if (config.ignoreActions.some((item) => item.toLowerCase() === normalized)) {
+    return false;
+  }
+  if (config.actions.includes("*")) {
+    return true;
+  }
+  return config.actions.some((item) => item.toLowerCase() === normalized);
+}

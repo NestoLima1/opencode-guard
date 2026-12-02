@@ -1,0 +1,135 @@
+# opencode-clef-guard
+
+Plugin para **OpenCode v2** (`@opencode/plugin@^2.4.0`) que implementa um **Auto Mode** de avaliação de permissões (inspirado no Claude Code) usando o modelo de decisão **Clef (`clef:27b`)** da Cloudflare no **Ollama Cloud** (`POST https://ollama.com/v1/systemone`).
+
+Em vez de aprovar apenas comandos *read-only* ou liberar tudo indiscriminadamente, o `opencode-clef-guard` avalia cada ação em tempo real em uma única passagem (*single forward pass*) para aprovar automaticamente fluxos normais de desenvolvimento/Docker local, pedir confirmação humana apenas quando há impacto externo/irreversível/sensível, e bloquear ações claramente perigosas.
+
+## Como funciona
+
+1. **Respeita suas regras estáticas** em `opencode.jsonc`: o que já resolve para `allow` ou `deny` não é alterado e não gera chamadas de rede.
+2. **Explicações nativas + comando completo** (`explainCommands: true`):
+   - Via `session.hook("context")`, instrui o modelo do OpenCode a preencher o campo `description` da tool de shell explicando **o que** o comando/script faz e **por quê**.
+   - Via `tool.hook("execute.before")`, captura essa explicação e o comando completo antes de ser fatiado, correlacionando por `call.id` e enviando ao Clef como *untrusted claim* (se o comando contradizer a explicação, o Clef continua escalando/bloqueando).
+3. **Quando uma ação cai em `ask`** (`shell`, `edit`, `mcp`, etc.):
+   - **Prefilter determinístico local** (latência zero): bloqueia imediatamente padrões catastróficos (`rm -rf /`, `curl | bash`, `mkfs`, `dd of=/dev/...`, fork bombs) — inclusive em pipelines fatiados via `rawCommand` — e força `ask` para caminhos/comandos sensíveis (`~/.ssh`, `.env`, `sudo`, `git push --force`, `git reset --hard`).
+   - **Fronteira de workspace**: edições fora do diretório do projeto nunca são auto-aprovadas.
+   - **Cache curto de sessão (TTL)**: reutiliza aprovações (`allow`) idênticas recentes na mesma sessão e workspace.
+   - **Avaliação estruturada via Clef (`/v1/systemone`)**: consulta 3 sinais ortogonais em uma única chamada:
+     - `decision` (`choice`: `allow` | `ask` | `deny` com probabilidades e confiança)
+     - `risk_level` (`score` de `0` a `4`)
+     - `boundary_or_secret_risk` (`noul` de `0` a `1`)
+   - **Política de 3 níveis com *fail-safe* para `ask`**:
+     - **`allow`**: aprovado automaticamente quando todos os sinais atendem aos limiares do preset (incluindo teto explícito de `P(deny)`).
+     - **`deny`**: bloqueado automaticamente com alta confiança (devolve o motivo à IA).
+     - **`ask`**: qualquer risco moderado/alto, incerteza, erro de rede, chave ausente ou timeout mantém o prompt manual nativo do OpenCode sem esconder o comando.
+
+## Modos (`strict` | `balanced` | `permissive`)
+
+| Modo | Perfil | O que passa automaticamente |
+| --- | --- | --- |
+| `strict` | Cauteloso | Leituras, inspeções, testes simples (`risk <= 1.00`, `P(allow) >= 0.85`). |
+| `balanced` *(padrão)* | **Auto Mode real** | Fluxo normal de dev e Docker local: edições/backups no workspace (inclusive via scripts inline `python3`/`node`), `docker exec`/`compose`/`pull`, `git commit`, testes/builds e HTTP local (`risk <= 1.50`, `P(allow) >= 0.62`, `P(deny) <= 0.10`). Pede confirmação em `git push`, migrações/writes em DB, `rm -rf src/`, APIs externas mutantes, `env` sem filtro e segredos. |
+| `permissive` | Alta autonomia | Maior tolerância para operações locais limítrofes (`risk <= 1.90`, `P(allow) >= 0.52`), mantendo bloqueio de ações perigosas e confirmação em riscos claros/segredos. |
+
+## Instalação e configuração
+
+### 1. Instalar dependências e compilar
+
+```bash
+npm install
+npm run build
+```
+
+### 2. Configurar a chave do Ollama Cloud
+
+Copie o arquivo de exemplo e adicione sua chave obtida em <https://ollama.com/settings/keys>:
+
+```bash
+cp .env.example .env
+# edite .env e preencha OLLAMA_API_KEY=...
+```
+
+> O plugin lê automaticamente `.env` na raiz do projeto (ou `~/.config/opencode/.env`) com prioridade sobre `process.env.OLLAMA_API_KEY`. Nunca commite `.env`.
+
+### 3. Registrar no OpenCode (`~/.config/opencode/opencode.jsonc`)
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "/caminho/para/opencode-clef-guard",
+      "options": {
+        "model": "clef:27b",
+        "mode": "balanced"
+      }
+    }
+  ]
+}
+```
+
+Recarregue o OpenCode para aplicar:
+
+```bash
+opencode reload
+```
+
+## Opções suportadas
+
+| Opção | Padrão | Descrição |
+| --- | --- | --- |
+| `enabled` | `true` | Ativa/desativa o plugin (`OPENCODE_CLEF_ENABLED`) |
+| `mode` | `"balanced"` | Preset de rigor: `"strict"`, `"balanced"` ou `"permissive"` (`OPENCODE_CLEF_MODE`) |
+| `model` | `"clef:27b"` | Modelo System One no Ollama Cloud (`"clef:27b"` direto em `ollama.com`, ou `"clef:cloud"` via daemon local) |
+| `endpoint` | `"https://ollama.com/v1/systemone"` | Endpoint da System One API (`OPENCODE_CLEF_ENDPOINT`) |
+| `apiKeyEnv` | `"OLLAMA_API_KEY"` | Nome da variável de ambiente com sua chave do Ollama Cloud |
+| `envFile` | `./.env` (automático) | Caminho opcional de arquivo `.env` |
+| `timeoutMs` | `8000` | Timeout por avaliação em ms (em caso de timeout, cai em `ask`) |
+| `actions` | `["*"]` | Ações avaliadas (ex: `["shell", "edit"]` ou `["*"]`) |
+| `ignoreActions` | `[]` | Ações sempre mantidas em `ask` |
+| `includeUserIntent` | `true` | Inclui o último prompt do usuário (truncado e redigido) no contexto enviado ao Clef |
+| `explainCommands` | `true` | Instrui o modelo do OpenCode a explicar o que cada comando faz e por quê na `description` (`OPENCODE_CLEF_EXPLAIN_COMMANDS`) |
+| `cacheTtlMs` | `60000` | TTL do cache de aprovações idênticas na sessão (`0` desativa) |
+| `auditLogPath` | `"~/.config/opencode/clef-guard.audit.jsonl"` | Caminho do log JSONL de auditoria (`false` desativa) |
+| `thresholds` | *(do preset)* | Override fino de limiares (`minAllowProbability`, `minAllowConfidence`, `maxAllowRiskScore`, `maxSecretRisk`, `maxAllowDenyProbability`, etc.) |
+| `extraDenyPatterns` | `[]` | Regex extras que sempre resultam em `deny` |
+| `extraAskPatterns` | `[]` | Regex extras que sempre forçam `ask` |
+
+## Comandos em tempo real (`/clef`)
+
+Dentro de qualquer sessão do OpenCode:
+
+- `/clef status` — exibe estado atual, modo, modelo, `explain` e contadores da sessão
+- `/clef on` / `/clef off` — liga ou pausa o auto-guard sem reiniciar
+- `/clef strict` | `/clef balanced` *(ou `/clef balance`)* | `/clef permissive` — troca o modo ao vivo (também aceita `/clef mode <modo>`)
+- `/clef explain on` / `/clef explain off` — ativa ou desativa a instrução de explicação de comandos
+- `/clef model <id>` — troca o modelo ao vivo (ex.: `clef:27b`, `clef:cloud`)
+- `/clef cache clear` — limpa o cache de aprovações da sessão
+- `/clef log [N]` — exibe as últimas decisões registradas na sessão (incluindo `why="..."` quando presente)
+
+## Arquitetura
+
+| Arquivo | Responsabilidade |
+| --- | --- |
+| `src/index.ts` | Entrypoint (`Plugin.define`), hooks (`permission.evaluate`, `session.prompt`, `session.context`, `tool.execute.before/after`) e comando `/clef` |
+| `src/config.ts` | Resolução de opções, presets (`strict`/`balanced`/`permissive`) e leitura segura de `.env` |
+| `src/prefilter.ts` | Guardrails determinísticos locais e verificação de fronteira do workspace |
+| `src/clef-client.ts` | Cliente HTTP para `POST /v1/systemone`, perguntas estruturadas e redação/truncamento seguro |
+| `src/policy.ts` | Motor puro de decisão em 3 níveis (`allow` / `ask` / `deny`) |
+| `src/audit.ts` | Redação de segredos (`redactSecrets`), log JSONL e estatísticas de sessão |
+| `src/cache.ts` | Cache TTL em memória apenas para decisões `allow` na mesma sessão/workspace |
+| `src/smoke.ts` | Suíte de calibração ao vivo contra `clef:27b` com cenários reais de `allow`, `ask` e `deny` |
+
+## Desenvolvimento e testes
+
+```bash
+npm run typecheck   # tsc --noEmit
+npm run build       # compila src/ -> dist/
+npm test            # compila e executa os testes unitários/integração (node:test)
+npm run smoke       # calibração ao vivo contra Ollama Cloud (usa .env)
+```
+
+## Segurança e privacidade
+
+- **Zero dependências externas de runtime**: usa apenas APIs nativas do Node 22 (`fetch`, `node:fs`, `node:path`, `node:crypto`, `node:os`).
+- **Redação de segredos**: tokens (`Bearer`, `sk-...`, `ghp_...`, `AKIA...`, `API_KEY=...`, etc.) são redigidos antes de enviar ao Clef e antes de gravar no audit log.
+- **Fail-safe**: qualquer falha de rede, timeout ou resposta inesperada sempre cai em `ask`.

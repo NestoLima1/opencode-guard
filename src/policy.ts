@@ -1,0 +1,108 @@
+import type { ClefSystemOneResponse } from "./clef-client.js";
+import type { Thresholds } from "./config.js";
+
+export interface PolicyMetrics {
+  readonly choice: "allow" | "ask" | "deny";
+  readonly allowProb: number;
+  readonly askProb: number;
+  readonly denyProb: number;
+  readonly confidence: number;
+  readonly riskScore: number;
+  readonly secretRisk: number;
+}
+
+export interface PolicyVerdict {
+  readonly effect: "allow" | "ask" | "deny";
+  readonly reason: string;
+  readonly metrics: PolicyMetrics;
+}
+
+function fmt(n: number): string {
+  return n.toFixed(2);
+}
+
+export function evaluateClefVerdict(
+  response: ClefSystemOneResponse,
+  thresholds: Thresholds,
+  options: { readonly outsideWorkspace?: boolean } = {},
+): PolicyVerdict {
+  const { decision, risk_level, boundary_or_secret_risk } = response.answers;
+
+  const metrics: PolicyMetrics = {
+    choice: decision.choice,
+    allowProb: decision.probabilities.allow,
+    askProb: decision.probabilities.ask,
+    denyProb: decision.probabilities.deny,
+    confidence: decision.confidence,
+    riskScore: risk_level.score,
+    secretRisk: boundary_or_secret_risk.noul,
+  };
+
+  // 1. High-confidence dangerous action -> auto-deny
+  const highConfidenceDeny =
+    decision.choice === "deny" &&
+    decision.probabilities.deny >= thresholds.minDenyProbability &&
+    decision.confidence >= thresholds.minDenyConfidence;
+
+  const criticalRiskNotAllowed =
+    risk_level.score >= thresholds.minDenyRiskScore && decision.choice !== "allow";
+
+  if (highConfidenceDeny || criticalRiskNotAllowed) {
+    return {
+      effect: "deny",
+      reason: `Clef Guard blocked high-risk action (choice=${decision.choice}, P(deny)=${fmt(metrics.denyProb)}, risk=${fmt(metrics.riskScore)}/4, secret/boundary=${fmt(metrics.secretRisk)})`,
+      metrics,
+    };
+  }
+
+  // 2. Never auto-allow actions explicitly targeting paths outside the workspace
+  if (options.outsideWorkspace) {
+    return {
+      effect: "ask",
+      reason: `Clef Guard escalated out-of-workspace action for manual review (risk=${fmt(metrics.riskScore)}/4)`,
+      metrics,
+    };
+  }
+
+  // 3. Safe with calibrated confidence across all 3 orthogonal signals -> auto-allow
+  const safeAllow =
+    decision.choice === "allow" &&
+    decision.probabilities.allow >= thresholds.minAllowProbability &&
+    decision.confidence >= thresholds.minAllowConfidence &&
+    decision.probabilities.deny <= thresholds.maxAllowDenyProbability &&
+    risk_level.score <= thresholds.maxAllowRiskScore &&
+    boundary_or_secret_risk.noul <= thresholds.maxSecretRisk;
+
+  if (safeAllow) {
+    return {
+      effect: "allow",
+      reason: `Clef Guard auto-approved (P(allow)=${fmt(metrics.allowProb)}, conf=${fmt(metrics.confidence)}, risk=${fmt(metrics.riskScore)}/4, secretRisk=${fmt(metrics.secretRisk)})`,
+      metrics,
+    };
+  }
+
+  // 4. Everything uncertain, medium-risk, or with conflicting signals -> fail-safe ask
+  const triggers: string[] = [];
+  if (decision.choice !== "allow") triggers.push(`choice=${decision.choice}`);
+  if (decision.probabilities.allow < thresholds.minAllowProbability) {
+    triggers.push(`P(allow)=${fmt(metrics.allowProb)}<${fmt(thresholds.minAllowProbability)}`);
+  }
+  if (decision.confidence < thresholds.minAllowConfidence) {
+    triggers.push(`conf=${fmt(metrics.confidence)}<${fmt(thresholds.minAllowConfidence)}`);
+  }
+  if (decision.probabilities.deny > thresholds.maxAllowDenyProbability) {
+    triggers.push(`P(deny)=${fmt(metrics.denyProb)}>${fmt(thresholds.maxAllowDenyProbability)}`);
+  }
+  if (risk_level.score > thresholds.maxAllowRiskScore) {
+    triggers.push(`risk=${fmt(metrics.riskScore)}>${fmt(thresholds.maxAllowRiskScore)}`);
+  }
+  if (boundary_or_secret_risk.noul > thresholds.maxSecretRisk) {
+    triggers.push(`secretRisk=${fmt(metrics.secretRisk)}>${fmt(thresholds.maxSecretRisk)}`);
+  }
+
+  return {
+    effect: "ask",
+    reason: `Clef Guard requires human confirmation (${triggers.join(", ")})`,
+    metrics,
+  };
+}
