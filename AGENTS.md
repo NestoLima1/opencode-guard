@@ -1,59 +1,129 @@
-# AGENTS.md — `opencode-clef-guard`
+# AGENTS.md — Guia de Instalação do `opencode-clef-guard`
 
-Este repositório contém o plugin **`opencode-clef-guard`** para o **OpenCode v2** (`@opencode/plugin@^2.4.0`), que implementa um **Auto Mode** de avaliação de permissões usando o modelo de decisão **Clef (`clef:27b`)** da Cloudflare no **Ollama Cloud** (`POST https://ollama.com/v1/systemone`).
+Este arquivo instrui **agentes de IA** (OpenCode, Claude Code, Codex, etc.) a instalar e configurar o plugin **`opencode-clef-guard`** na máquina do usuário que clonou este repositório.
 
-## Arquitetura do Projeto
+O `opencode-clef-guard` é um plugin de **Auto Mode** para o **OpenCode v2 (`>= 2.4.0`)** que avalia pedidos de permissão (`ask`) usando o modelo **Clef (`clef:27b`)** da Cloudflare via **Ollama Cloud** (`https://ollama.com/v1/systemone`).
 
-| Arquivo | Responsabilidade |
-| --- | --- |
-| `src/index.ts` | Entrypoint do plugin (`Plugin.define({ id: "clef-guard" })`). Registra `permission.hook("evaluate")`, `session.hook("prompt")` e o comando `/clef`. |
-| `src/config.ts` | Resolução de opções (`ctx.options` + env vars + `.env`), presets (`strict` / `balanced` / `permissive`) e filtragem de ações. |
-| `src/prefilter.ts` | Guardrails determinísticos locais (latência zero) antes de chamar o Clef + análise de fronteira do workspace (`analyzeWorkspaceBoundary`). |
-| `src/clef-client.ts` | Cliente HTTP para `POST https://ollama.com/v1/systemone` com 3 perguntas estruturadas (`decision`, `risk_level`, `boundary_or_secret_risk`), truncamento seguro (< 64 KiB) e redação de segredos. |
-| `src/policy.ts` | Motor puro de decisão em 3 níveis (`allow` / `ask` / `deny`) com fallback *fail-safe* para `ask`. |
-| `src/audit.ts` | Redação de segredos (`redactSecrets`), log JSONL em `~/.config/opencode/clef-guard.audit.jsonl` e ring buffer/contadores de sessão. |
-| `src/cache.ts` | Cache TTL em memória apenas para vereditos `allow` idênticos dentro da mesma sessão e workspace. |
-| `src/smoke.ts` | Smoke test ao vivo contra `https://ollama.com/v1/systemone` (`clef:27b`) para validar calibração e latência. |
-| `src/test/*.test.ts` | Testes unitários e de integração usando `node:test` nativo do Node 22. |
+---
 
-## Comandos Essenciais
+## Regras de Segurança Antes de Começar
+
+- **Nunca** leia em voz alta, imprima no terminal, grave em logs ou commite chaves reais de API (`.env` ou `OLLAMA_API_KEY`).
+- **Nunca** sobrescreva o `~/.config/opencode/opencode.jsonc` inteiro do usuário — sempre leia o arquivo atual e faça edição cirúrgica preservando comentários, plugins e regras existentes.
+- **Nunca** altere as regras `"permissions"` existentes do usuário sem perguntar antes.
+
+---
+
+## Passo a Passo de Instalação
+
+### 1. Verificar pré-requisitos
+
+Execute os comandos abaixo para confirmar o ambiente:
 
 ```bash
-npm run typecheck   # tsc --noEmit (valida contra @opencode/plugin@2.4.3)
-npm run build       # compila src/ -> dist/
-npm test            # compila e executa node --test dist/test/*.test.js
-npm run smoke       # executa smoke test real contra Ollama Cloud (usa .env)
-opencode plugin list
-opencode reload     # recarrega o plugin no serviço em background do OpenCode
+node -v            # requer Node.js >= 22 (fetch nativo + node:test)
+opencode --version # requer OpenCode v2.4.0+
+pwd                # anote o caminho absoluto deste repositório
 ```
 
-## Invariantes Críticos e Armadilhas Conhecidas
+Se `node` for `< 22` ou o `opencode` não for v2.4+, avise o usuário antes de prosseguir.
 
-1. **OpenCode v2 (`@opencode/plugin`) — NÃO migrar para `@opencode-ai/plugin` (v1):**
-   - O plugin alvo é **OpenCode v2.4+** (`Plugin.define` + `ctx.permission.hook("evaluate", ...)`).
-   - `@opencode/plugin` e `effect` devem permanecer em `peerDependencies` e `devDependencies`, **nunca** empacotados/bundled em runtime (o host do OpenCode injeta a instância compartilhada de `effect`).
-   - Mantenha zero dependências externas de runtime (usar apenas APIs nativas do Node 22: `fetch`, `node:fs`, `node:path`, `node:crypto`, `node:os`).
+### 2. Instalar dependências e compilar
 
-2. **NUNCA sobrescrever `evalCtx.message` quando `effect === "ask"`:**
-   - Na UI do OpenCode v2.4.3, preencher `evalCtx.message` em um pedido `ask` substitui o card nativo do comando por *"Nenhum detalhe adicional disponível"*, escondendo o comando que o usuário precisa revisar.
-   - Só defina `evalCtx.message` quando `effect === "deny"` (motivo do bloqueio devolvido à IA). Para inspecionar o motivo de um `ask`, use `/clef log` ou `~/.config/opencode/clef-guard.audit.jsonl`.
+Na raiz deste repositório:
 
-3. **Sempre fail-safe para `"ask"`:**
-   - Nunca lance exceção não tratada dentro de `permission.hook("evaluate")`.
-   - Qualquer erro de rede, HTTP 4xx/5xx, timeout, chave ausente, resposta malformada ou baixa confiança deve manter `effect = "ask"`.
-   - Respeite rigorosamente decisões estáticas anteriores: se `evalCtx.effect !== "ask"` (já resolvido como `"allow"` ou `"deny"` pelo `opencode.jsonc`), retorne imediatamente sem interferir.
+```bash
+npm install
+npm run build
+npm test
+```
 
-4. **Modelo e Autenticação no Ollama Cloud:**
-   - Chamando `https://ollama.com/v1/systemone` diretamente, o ID do modelo é **`clef:27b`** (confirmado via `/api/tags`). O alias `clef:cloud` é usado apenas ao passar por um daemon local do Ollama.
-   - A resolução da chave em `src/config.ts` prioriza `.env` (raiz do plugin ou `~/.config/opencode/.env`) antes de `process.env.OLLAMA_API_KEY`, permitindo sobrescrever chaves antigas do shell.
-   - **Nunca** leia, imprima ou commite o conteúdo de `.env` nem chaves reais; qualquer texto enviado ao Clef ou gravado no audit log deve passar por `redactSecrets()`.
+Confirme que `dist/index.js` foi gerado e que todos os testes unitários passaram.
 
-5. **Isolamento de testes:**
-   - Em testes unitários que chamam `queryClef` passando `deps.env`, o carregamento de `.env` é desabilitado automaticamente (`disableDotEnv: deps.env !== undefined`) para que a chave real do usuário em `.env` nunca interfira nos testes.
+### 3. Configurar a chave da API do Ollama Cloud (`.env`)
 
-## Fluxo de Alterações
+O plugin precisa de uma chave `OLLAMA_API_KEY` do Ollama Cloud (<https://ollama.com/settings/keys>).
+Ele procura a chave automaticamente nesta ordem:
+1. `.env` na raiz deste repositório (recomendado)
+2. `~/.config/opencode/.env`
+3. Variável de ambiente `OLLAMA_API_KEY` no shell
 
-Sempre que alterar código em `src/`:
-1. Rode `npm run typecheck && npm test` (todos os testes devem passar).
-2. Se alterar critérios em `SYSTEM_ONE_QUESTIONS` ou limiares em `MODE_PRESETS`, rode `npm run smoke` para verificar a calibração real no `clef:27b`.
-3. Rode `opencode reload` para aplicar o `dist/` atualizado no OpenCode em execução.
+Procedimento:
+1. Verifique apenas se `.env` já existe (sem imprimir seu conteúdo):
+   ```bash
+   test -f .env && echo "existe" || echo "ausente"
+   ```
+2. Se `.env` não existir, crie a partir do modelo:
+   ```bash
+   cp .env.example .env
+   ```
+3. Peça ao usuário para gerar uma chave em <https://ollama.com/settings/keys> e colar em `.env` no formato:
+   ```env
+   OLLAMA_API_KEY=sua_chave_aqui
+   ```
+   > **Nota sobre o modelo:** chamando `https://ollama.com/v1/systemone` diretamente (padrão), use `"model": "clef:27b"`. O alias `"clef:cloud"` só é usado se o endpoint apontar para um daemon local do Ollama.
+
+### 4. Registrar o plugin no OpenCode (`~/.config/opencode/opencode.jsonc`)
+
+1. Verifique se `~/.config/opencode/opencode.jsonc` existe e leia seu conteúdo.
+2. Adicione a entrada abaixo dentro do array `"plugins"` (criando `"plugins": [...]` se ainda não existir), substituindo `<CAMINHO_ABSOLUTO_DO_REPO>` pela saída de `pwd` do Passo 1:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "<CAMINHO_ABSOLUTO_DO_REPO>",
+      "options": {
+        "model": "clef:27b",
+        "mode": "balanced"
+      }
+    }
+  ]
+}
+```
+
+3. **Atenção às regras `"permissions"`**:
+   - O `clef-guard` **só avalia ações que caem em `"ask"`**. Ele respeita estritamente o que já está configurado como `"allow"` ou `"deny"`.
+   - Se o usuário ainda não tiver regras de permissão (ou quiser o comportamento recomendado de Auto Mode), **pergunte** se ele quer adicionar um bloco base em `"permissions"` deixando ferramentas de leitura (`read`, `glob`, `grep`, `webfetch`, `websearch`, `ls *`, `git status *`, etc.) em `"allow"` e `"edit"` / `"shell"` em `"ask"` para serem filtradas pelo Clef.
+
+### 5. Recarregar o OpenCode e validar
+
+Aplique a configuração no serviço em execução:
+
+```bash
+opencode reload
+```
+
+Se o usuário já tiver preenchido a chave real em `.env`, você pode opcionalmente rodar o teste de calibração ao vivo contra o Ollama Cloud:
+
+```bash
+npm run smoke
+```
+
+### 6. Orientar o usuário após instalar
+
+Informe ao usuário que ele já pode controlar o plugin ao vivo dentro de qualquer sessão do OpenCode com os comandos:
+
+- `/clef status` — verifica se o plugin está `ON`, o modo ativo, se a API key foi detectada e as estatísticas da sessão
+- `/clef strict` | `/clef balanced` | `/clef permissive` — alterna o rigor ao vivo (também aceita `/clef balance` ou `/clef mode <modo>`)
+- `/clef explain on` / `/clef explain off` — ativa/desativa a instrução para o modelo explicar o que cada comando faz e por quê
+- `/clef on` / `/clef off` — liga ou pausa o Auto Mode sem reiniciar o OpenCode
+- `/clef log` — mostra as últimas decisões (ou inspecionar `~/.config/opencode/clef-guard.audit.jsonl`)
+
+---
+
+## Troubleshooting Rápido
+
+- **Comando `/clef` não aparece no OpenCode:** confirme que `dist/index.js` existe (`npm run build`), que `"package"` em `~/.config/opencode/opencode.jsonc` aponta para o caminho absoluto da raiz do repo, e rode `opencode reload`.
+- **Tudo continua pedindo aprovação manual (`ask`):** rode `/clef status` no OpenCode. Se mostrar `MISSING` na API key ou `errors > 0`, o plugin entrou em modo *fail-safe* (`ask`) — verifique a chave no `.env` e a conectividade com `https://ollama.com/v1/systemone`.
+- **Quer ajustar o rigor ou padrões específicos:** o usuário pode configurar `mode`, `thresholds`, `extraAskPatterns`, `extraDenyPatterns`, `actions` e `ignoreActions` em `"options"` no `opencode.jsonc` (veja todas as opções no `README.md`).
+
+---
+
+## Notas Rápidas para Modificações no Código
+
+Caso o usuário peça para customizar o código em `src/`:
+- Alvo: **OpenCode v2** (`@opencode/plugin@^2.4.0`), **zero dependências externas de runtime** (apenas APIs nativas do Node 22; `@opencode/plugin` e `effect` ficam em `peerDependencies`/`devDependencies`).
+- **Nunca** preencha `evalCtx.message` quando `evalCtx.effect === "ask"` (isso oculta o card do comando na UI do OpenCode); defina `evalCtx.message` apenas em `"deny"`.
+- Sempre mantenha *fail-safe* para `"ask"` em qualquer erro de rede/timeout/schema.
+- Após qualquer alteração em `src/`, rode `npm run typecheck && npm test` e depois `opencode reload`.
