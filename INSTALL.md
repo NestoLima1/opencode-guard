@@ -1,4 +1,4 @@
-# AGENTS.md — Guia de Instalação do `opencode-clef-guard`
+# Guia de Instalação do `opencode-clef-guard` (para Agentes de IA)
 
 Este arquivo instrui **agentes de IA** (OpenCode, Claude Code, Codex, etc.) a instalar e configurar o plugin **`opencode-clef-guard`** na máquina do usuário que clonou este repositório.
 
@@ -117,13 +117,3 @@ Informe ao usuário que ele já pode controlar o plugin ao vivo dentro de qualqu
 - **Comando `/clef` não aparece no OpenCode:** confirme que `dist/index.js` existe (`npm run build`), que `"package"` em `~/.config/opencode/opencode.jsonc` aponta para o caminho absoluto da raiz do repo, e rode `opencode reload`.
 - **Tudo continua pedindo aprovação manual (`ask`):** rode `/clef status` no OpenCode. Se mostrar `MISSING` na API key ou `errors > 0`, o plugin entrou em modo *fail-safe* (`ask`) — verifique a chave no `.env` e a conectividade com `https://ollama.com/v1/systemone`.
 - **Quer ajustar o rigor ou padrões específicos:** o usuário pode configurar `mode`, `thresholds`, `extraAskPatterns`, `extraDenyPatterns`, `actions` e `ignoreActions` em `"options"` no `opencode.jsonc` (veja todas as opções no `README.md`).
-
----
-
-## Notas Rápidas para Modificações no Código
-
-Caso o usuário peça para customizar o código em `src/`:
-- Alvo: **OpenCode v2** (`@opencode/plugin@^2.4.0`), **zero dependências externas de runtime** (apenas APIs nativas do Node 22; `@opencode/plugin` e `effect` ficam em `peerDependencies`/`devDependencies`).
-- **Nunca** preencha `evalCtx.message` quando `evalCtx.effect === "ask"` (isso oculta o card do comando na UI do OpenCode); defina `evalCtx.message` apenas em `"deny"`.
-- Sempre mantenha *fail-safe* para `"ask"` em qualquer erro de rede/timeout/schema.
-- Após qualquer alteração em `src/`, rode `npm run typecheck && npm test` e depois `opencode reload`.

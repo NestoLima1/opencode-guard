@@ -33,6 +33,8 @@ Em vez de aprovar apenas comandos *read-only* ou liberar tudo indiscriminadament
 
 ## Instalação e configuração
 
+> **Instalando via agente de IA?** Basta pedir para o seu agente (OpenCode, Claude Code, Codex, etc.) ler e seguir o guia passo a passo em [`INSTALL.md`](./INSTALL.md).
+
 ### 1. Instalar dependências e compilar
 
 ```bash

@@ -6,3 +6,4 @@ dist/
 *.log
 *.jsonl
 .DS_Store
+AGENTS.md
