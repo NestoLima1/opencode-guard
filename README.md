@@ -35,6 +35,14 @@ Em vez de aprovar apenas comandos *read-only* ou liberar tudo indiscriminadament
 
 > **Instalando via agente de IA?** Basta pedir para o seu agente (OpenCode, Claude Code, Codex, etc.) ler e seguir o guia passo a passo em [`INSTALL.md`](./INSTALL.md).
 
+### Jeito rápido
+
+```bash
+./setup.sh
+```
+
+O script instala o plugin, pede sua chave do Ollama (só se ela ainda não estiver salva) e coloca o plugin na lista do OpenCode, sem mudar mais nada. Se preferir fazer na mão, siga os passos abaixo.
+
 ### 1. Instalar dependências e compilar
 
 ```bash
