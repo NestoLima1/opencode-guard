@@ -13,6 +13,9 @@ export interface AuditEntry {
   readonly effect: "allow" | "ask" | "deny";
   readonly reason: string;
   readonly model?: string;
+  readonly provider?: string;
+  /** Free-text justification returned by chat-model backends (e.g. OpenRouter). */
+  readonly rationale?: string;
   readonly latencyMs: number;
   readonly metrics?: {
     readonly choice: string;
@@ -45,7 +48,8 @@ const SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\b(AKIA[0-9A-Z]{16})\b/g, "[REDACTED_AWS_KEY]"],
   [/\b(AIza[0-9A-Za-z_-]{30,})\b/g, "[REDACTED_GOOGLE_KEY]"],
   [
-    /(\b(?:API_KEY|SECRET|PASSWORD|PASSWD|TOKEN|PRIVATE_KEY|OLLAMA_API_KEY)\s*[=:]\s*["']?)([^\s"'`;]+)/gi,
+    // Also covers prefixed names such as OLLAMA_API_KEY, OPENROUTER_API_KEY or GITHUB_TOKEN
+    /(\b[A-Z0-9_]*(?:API_KEY|SECRET|PASSWORD|PASSWD|TOKEN|PRIVATE_KEY)\s*[=:]\s*["']?)([^\s"'`;]+)/gi,
     "$1[REDACTED]",
   ],
 ];
@@ -85,6 +89,7 @@ export class AuditLogger {
       resources: entry.resources.map((r) => redactSecrets(r)),
       explanation: entry.explanation ? redactSecrets(entry.explanation) : undefined,
       reason: redactSecrets(entry.reason),
+      rationale: entry.rationale ? redactSecrets(entry.rationale) : undefined,
     };
 
     this.total += 1;

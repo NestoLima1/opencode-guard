@@ -1,6 +1,6 @@
 # opencode-clef-guard
 
-Plugin para **OpenCode v2** (`@opencode/plugin@^2.4.0`) que implementa um **Auto Mode** de avaliação de permissões (inspirado no Claude Code) usando o modelo de decisão **Clef (`clef:27b`)** da Cloudflare no **Ollama Cloud** (`POST https://ollama.com/v1/systemone`).
+Plugin para **OpenCode v2** (`@opencode/plugin@^2.4.0`) que implementa um **Auto Mode** de avaliação de permissões (inspirado no Claude Code) usando o modelo de decisão **Clef (`clef:27b`)** da Cloudflare no **Ollama Cloud** (`POST https://ollama.com/v1/systemone`) — ou, alternativamente, **qualquer modelo de chat do [OpenRouter](https://openrouter.ai)** (`POST https://openrouter.ai/api/v1/chat/completions`) como juiz.
 
 Em vez de aprovar apenas comandos *read-only* ou liberar tudo indiscriminadamente, o `opencode-clef-guard` avalia cada ação em tempo real em uma única passagem (*single forward pass*) para aprovar automaticamente fluxos normais de desenvolvimento/Docker local, pedir confirmação humana apenas quando há impacto externo/irreversível/sensível, e bloquear ações claramente perigosas.
 
@@ -14,7 +14,7 @@ Em vez de aprovar apenas comandos *read-only* ou liberar tudo indiscriminadament
    - **Prefilter determinístico local** (latência zero): bloqueia imediatamente padrões catastróficos (`rm -rf /`, `curl | bash`, `mkfs`, `dd of=/dev/...`, fork bombs) — inclusive em pipelines fatiados via `rawCommand` — e força `ask` para caminhos/comandos sensíveis (`~/.ssh`, `.env`, `sudo`, `git push --force`, `git reset --hard`).
    - **Fronteira de workspace**: edições fora do diretório do projeto nunca são auto-aprovadas.
    - **Cache curto de sessão (TTL)**: reutiliza aprovações (`allow`) idênticas recentes na mesma sessão e workspace.
-   - **Avaliação estruturada via Clef (`/v1/systemone`)**: consulta 3 sinais ortogonais em uma única chamada:
+   - **Avaliação estruturada via Clef (`/v1/systemone`) ou OpenRouter**: consulta 3 sinais ortogonais em uma única chamada:
      - `decision` (`choice`: `allow` | `ask` | `deny` com probabilidades e confiança)
      - `risk_level` (`score` de `0` a `4`)
      - `boundary_or_secret_risk` (`noul` de `0` a `1`)
@@ -22,6 +22,22 @@ Em vez de aprovar apenas comandos *read-only* ou liberar tudo indiscriminadament
      - **`allow`**: aprovado automaticamente quando todos os sinais atendem aos limiares do preset (incluindo teto explícito de `P(deny)`).
      - **`deny`**: bloqueado automaticamente com alta confiança (devolve o motivo à IA).
      - **`ask`**: qualquer risco moderado/alto, incerteza, erro de rede, chave ausente ou timeout mantém o prompt manual nativo do OpenCode sem esconder o comando.
+
+## Provedores (`ollama` | `openrouter`)
+
+| Provedor | Endpoint padrão | Modelo padrão | Chave | Como avalia |
+| --- | --- | --- | --- | --- |
+| `ollama` *(padrão)* | `https://ollama.com/v1/systemone` | `clef:27b` | `OLLAMA_API_KEY` | System One API nativa: o Clef devolve probabilidades/score calibrados em um único *forward pass*. |
+| `openrouter` | `https://openrouter.ai/api/v1/chat/completions` | `openai/gpt-4o-mini` | `OPENROUTER_API_KEY` | Qualquer modelo de chat do OpenRouter responde as **mesmas 3 perguntas** em JSON (via `response_format: json_schema` estrito), que é normalizado para o formato System One e passa pela mesma política de 3 níveis. |
+
+Detalhes do provedor `openrouter`:
+
+- **Mesma política, mesmo fail-safe**: prefilter, fronteira de workspace, cache e limiares do modo continuam valendo. Resposta sem JSON válido, sinal faltando, `choice` inválida, erro HTTP/timeout → `ask`.
+- **Parser tolerante**: aceita JSON puro, dentro de blocos ```` ```json ````, conteúdo em partes, números como string e porcentagens (`85` → `0.85`). Probabilidades são renormalizadas para somar 1; `risk_score`/`secret_risk` fora da faixa são travados no **máximo** (empurra para `ask`/`deny`, nunca para `allow`).
+- **Anti prompt-injection**: a ação avaliada vai delimitada em `<action_under_review>` e é tratada como dado não confiável; tags forjadas dentro do comando são neutralizadas.
+- **Justificativa do juiz**: o campo `reason` do modelo aparece no `/clef log` (`judge="..."`) e no audit log (`rationale`), mas **nunca** é repassado à IA do OpenCode.
+- **Calibração**: as probabilidades vêm do próprio modelo de chat (não são calibradas como as do Clef). Rode `OPENCODE_CLEF_PROVIDER=openrouter npm run smoke` com o modelo escolhido e, se preciso, ajuste `mode`/`thresholds`.
+- **Atribuição opcional**: os headers `HTTP-Referer`/`X-Title` do OpenRouter só são enviados se você configurar `openrouterSiteUrl`/`openrouterAppName`.
 
 ## Modos (`strict` | `balanced` | `permissive`)
 
@@ -42,16 +58,17 @@ npm install
 npm run build
 ```
 
-### 2. Configurar a chave do Ollama Cloud
+### 2. Configurar a chave do provedor
 
-Copie o arquivo de exemplo e adicione sua chave obtida em <https://ollama.com/settings/keys>:
+Copie o arquivo de exemplo e adicione a chave do provedor que você vai usar:
 
 ```bash
 cp .env.example .env
-# edite .env e preencha OLLAMA_API_KEY=...
+# Ollama Cloud (padrão): preencha OLLAMA_API_KEY=...       (https://ollama.com/settings/keys)
+# OpenRouter:            preencha OPENROUTER_API_KEY=...   (https://openrouter.ai/settings/keys)
 ```
 
-> O plugin lê automaticamente `.env` na raiz do projeto (ou `~/.config/opencode/.env`) com prioridade sobre `process.env.OLLAMA_API_KEY`. Nunca commite `.env`.
+> O plugin lê automaticamente `.env` na raiz do projeto (ou `~/.config/opencode/.env`) com prioridade sobre as variáveis de ambiente do shell. Nunca commite `.env`.
 
 ### 3. Registrar no OpenCode (`~/.config/opencode/opencode.jsonc`)
 
@@ -62,6 +79,23 @@ cp .env.example .env
       "package": "/caminho/para/opencode-clef-guard",
       "options": {
         "model": "clef:27b",
+        "mode": "balanced"
+      }
+    }
+  ]
+}
+```
+
+Para usar o **OpenRouter** como juiz:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "/caminho/para/opencode-clef-guard",
+      "options": {
+        "provider": "openrouter",
+        "model": "openai/gpt-4o-mini", // qualquer slug de modelo do OpenRouter
         "mode": "balanced"
       }
     }
@@ -81,9 +115,12 @@ opencode reload
 | --- | --- | --- |
 | `enabled` | `true` | Ativa/desativa o plugin (`OPENCODE_CLEF_ENABLED`) |
 | `mode` | `"balanced"` | Preset de rigor: `"strict"`, `"balanced"` ou `"permissive"` (`OPENCODE_CLEF_MODE`) |
-| `model` | `"clef:27b"` | Modelo System One no Ollama Cloud (`"clef:27b"` direto em `ollama.com`, ou `"clef:cloud"` via daemon local) |
-| `endpoint` | `"https://ollama.com/v1/systemone"` | Endpoint da System One API (`OPENCODE_CLEF_ENDPOINT`) |
-| `apiKeyEnv` | `"OLLAMA_API_KEY"` | Nome da variável de ambiente com sua chave do Ollama Cloud |
+| `provider` | `"ollama"` | Backend de avaliação: `"ollama"` (Clef via System One) ou `"openrouter"` (`OPENCODE_CLEF_PROVIDER`) |
+| `model` | *(do provedor)* | `ollama`: `"clef:27b"` direto em `ollama.com`, ou `"clef:cloud"` via daemon local. `openrouter`: qualquer slug, padrão `"openai/gpt-4o-mini"` (`OPENCODE_CLEF_MODEL`) |
+| `endpoint` | *(do provedor)* | `ollama`: `"https://ollama.com/v1/systemone"`. `openrouter`: `"https://openrouter.ai/api/v1/chat/completions"` (`OPENCODE_CLEF_ENDPOINT`) |
+| `apiKeyEnv` | *(do provedor)* | Variável com a chave: `"OLLAMA_API_KEY"` ou `"OPENROUTER_API_KEY"` (`OPENCODE_CLEF_API_KEY` sobrescreve qualquer uma) |
+| `openrouterSiteUrl` | — | Opcional: enviado como `HTTP-Referer` (atribuição no OpenRouter) |
+| `openrouterAppName` | — | Opcional: enviado como `X-Title` (atribuição no OpenRouter) |
 | `envFile` | `./.env` (automático) | Caminho opcional de arquivo `.env` |
 | `timeoutMs` | `8000` | Timeout por avaliação em ms (em caso de timeout, cai em `ask`) |
 | `actions` | `["*"]` | Ações avaliadas (ex: `["shell", "edit"]` ou `["*"]`) |
@@ -104,7 +141,8 @@ Dentro de qualquer sessão do OpenCode:
 - `/clef on` / `/clef off` — liga ou pausa o auto-guard sem reiniciar
 - `/clef strict` | `/clef balanced` *(ou `/clef balance`)* | `/clef permissive` — troca o modo ao vivo (também aceita `/clef mode <modo>`)
 - `/clef explain on` / `/clef explain off` — ativa ou desativa a instrução de explicação de comandos
-- `/clef model <id>` — troca o modelo ao vivo (ex.: `clef:27b`, `clef:cloud`)
+- `/clef provider <ollama|openrouter> [modelo]` — troca o provedor ao vivo (ex.: `/clef provider openrouter anthropic/claude-haiku`); restaura modelo/endpoint/chave de cada provedor ao alternar
+- `/clef model <id>` — troca o modelo ao vivo (ex.: `clef:27b`, `clef:cloud`, ou um slug do OpenRouter)
 - `/clef cache clear` — limpa o cache de aprovações da sessão
 - `/clef log [N]` — exibe as últimas decisões registradas na sessão (incluindo `why="..."` quando presente)
 
@@ -115,11 +153,13 @@ Dentro de qualquer sessão do OpenCode:
 | `src/index.ts` | Entrypoint (`Plugin.define`), hooks (`permission.evaluate`, `session.prompt`, `session.context`, `tool.execute.before/after`) e comando `/clef` |
 | `src/config.ts` | Resolução de opções, presets (`strict`/`balanced`/`permissive`) e leitura segura de `.env` |
 | `src/prefilter.ts` | Guardrails determinísticos locais e verificação de fronteira do workspace |
-| `src/clef-client.ts` | Cliente HTTP para `POST /v1/systemone`, perguntas estruturadas e redação/truncamento seguro |
+| `src/clef-client.ts` | `queryClef` (despacha por provedor), cliente HTTP para `POST /v1/systemone` e montagem do estado com redação/truncamento seguro |
+| `src/openrouter-client.ts` | Cliente OpenRouter (`/api/v1/chat/completions`): prompt do juiz, JSON schema estrito, parser tolerante e normalização para o formato System One |
+| `src/questions.ts` | As 3 perguntas estruturadas (`decision`, `risk_level`, `boundary_or_secret_risk`) compartilhadas pelos provedores |
 | `src/policy.ts` | Motor puro de decisão em 3 níveis (`allow` / `ask` / `deny`) |
 | `src/audit.ts` | Redação de segredos (`redactSecrets`), log JSONL e estatísticas de sessão |
 | `src/cache.ts` | Cache TTL em memória apenas para decisões `allow` na mesma sessão/workspace |
-| `src/smoke.ts` | Suíte de calibração ao vivo contra `clef:27b` com cenários reais de `allow`, `ask` e `deny` |
+| `src/smoke.ts` | Suíte de calibração ao vivo (Clef ou modelo do OpenRouter) com cenários reais de `allow`, `ask` e `deny` |
 
 ## Desenvolvimento e testes
 
@@ -128,10 +168,11 @@ npm run typecheck   # tsc --noEmit
 npm run build       # compila src/ -> dist/
 npm test            # compila e executa os testes unitários/integração (node:test)
 npm run smoke       # calibração ao vivo contra Ollama Cloud (usa .env)
+OPENCODE_CLEF_PROVIDER=openrouter OPENCODE_CLEF_MODEL=openai/gpt-4o-mini npm run smoke  # calibração ao vivo via OpenRouter
 ```
 
 ## Segurança e privacidade
 
 - **Zero dependências externas de runtime**: usa apenas APIs nativas do Node 22 (`fetch`, `node:fs`, `node:path`, `node:crypto`, `node:os`).
-- **Redação de segredos**: tokens (`Bearer`, `sk-...`, `ghp_...`, `AKIA...`, `API_KEY=...`, etc.) são redigidos antes de enviar ao Clef e antes de gravar no audit log.
+- **Redação de segredos**: tokens (`Bearer`, `sk-...`/`sk-or-...`, `ghp_...`, `AKIA...`, `*_API_KEY=...`, `*_TOKEN=...`, etc.) são redigidos antes de enviar ao provedor (Ollama Cloud ou OpenRouter) e antes de gravar no audit log.
 - **Fail-safe**: qualquer falha de rede, timeout ou resposta inesperada sempre cai em `ask`.
