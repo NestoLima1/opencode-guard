@@ -60,6 +60,17 @@ Detalhes do provedor `openrouter`:
 
 O script instala o plugin, pede sua chave do Ollama (só se ela ainda não estiver salva) e coloca o plugin na lista do OpenCode, sem mudar mais nada. Se preferir fazer na mão, siga os passos abaixo.
 
+O mesmo script também troca a chave de API e desinstala:
+
+| Comando | O que faz |
+| --- | --- |
+| `./setup.sh` | Instala ou atualiza o plugin (o mesmo que `./setup.sh instalar`) |
+| `./setup.sh chave` | Troca a chave de API: pergunta se é do Ollama ou do OpenRouter e pede a nova sem mostrar na tela. Use `./setup.sh chave openrouter` (ou `chave ollama`) para ir direto. A troca vale na próxima ação avaliada, sem reiniciar o OpenCode |
+| `./setup.sh desinstalar` | Tira o plugin da lista do OpenCode (guarda uma cópia do arquivo antes e não mexe em comentários nem em outros plugins), apaga `node_modules`/`dist` e pergunta se você quer apagar também as chaves do `.env` do plugin e o histórico de decisões |
+| `./setup.sh ajuda` | Mostra como usar |
+
+Sem terminal para perguntar (ex.: rodando por um agente de IA), passe a chave nova pela variável: `OLLAMA_API_KEY=nova_chave ./setup.sh chave` ou `OPENROUTER_API_KEY=nova_chave ./setup.sh chave openrouter`. Nesse modo, `desinstalar` não apaga as chaves nem o histórico.
+
 ### 1. Instalar dependências e compilar
 
 ```bash
