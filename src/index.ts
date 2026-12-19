@@ -4,7 +4,10 @@ import { AllowDecisionCache } from "./cache.js";
 import { queryClef } from "./clef-client.js";
 import {
   applyModePreset,
+  applyProvider,
   isGuardMode,
+  normalizeProvider,
+  PROVIDER_DEFAULTS,
   resolveApiKey,
   resolveConfig,
   shouldEvaluateAction,
@@ -97,11 +100,12 @@ function formatStatus(config: ClefGuardConfig, audit: AuditLogger, env?: NodeJS.
   const stats = audit.getStats();
   const hasKey = Boolean(resolveApiKey(config, env));
   return [
-    `[clef-guard] status=${config.enabled ? "ON" : "OFF"} | mode=${config.mode} | model=${config.model} | explain=${config.explainCommands ? "ON" : "OFF"}`,
+    `[clef-guard] status=${config.enabled ? "ON" : "OFF"} | mode=${config.mode} | provider=${config.provider} | model=${config.model} | explain=${config.explainCommands ? "ON" : "OFF"}`,
+    `Endpoint: ${config.endpoint}`,
     `API key (${config.apiKeyEnv}): ${hasKey ? "configured" : "MISSING (fail-safe -> ask)"}`,
     `Stats: total=${stats.total} allow=${stats.allowed} ask=${stats.asked} deny=${stats.denied} | prefilter=${stats.prefilterHits} cache=${stats.cacheHits} clef=${stats.clefCalls} errors=${stats.errors} avgLatency=${stats.avgClefLatencyMs}ms`,
     `Audit log: ${config.auditLogPath === false ? "disabled" : config.auditLogPath}`,
-    `Commands: /clef status | on | off | mode <strict|balanced|permissive> | explain <on|off> | model <id> | cache clear | log`,
+    `Commands: /clef status | on | off | mode <strict|balanced|permissive> | provider <ollama|openrouter> [model] | explain <on|off> | model <id> | cache clear | log`,
   ].join("\n");
 }
 
@@ -113,10 +117,11 @@ function formatRecentLog(audit: AuditLogger, limit = 10): string {
   const lines = entries.map((entry) => {
     const resourcePreview = entry.resources.join(", ").slice(0, 80);
     const explanationStr = entry.explanation ? ` | why="${entry.explanation.slice(0, 80)}"` : "";
+    const rationaleStr = entry.rationale ? ` | judge="${entry.rationale.slice(0, 80)}"` : "";
     const metricStr = entry.metrics
       ? ` [choice=${entry.metrics.choice} P(a)=${entry.metrics.allowProb.toFixed(2)} risk=${entry.metrics.riskScore.toFixed(1)}]`
       : "";
-    return `${entry.timestamp} | ${entry.effect.toUpperCase().padEnd(5)} | ${entry.source.padEnd(9)} | ${entry.action}: ${resourcePreview}${explanationStr}${metricStr} (${entry.latencyMs}ms)`;
+    return `${entry.timestamp} | ${entry.effect.toUpperCase().padEnd(5)} | ${entry.source.padEnd(9)} | ${entry.action}: ${resourcePreview}${explanationStr}${metricStr}${rationaleStr} (${entry.latencyMs}ms)`;
   });
   return [`[clef-guard] Last ${entries.length} decisions:`, ...lines].join("\n");
 }
@@ -182,9 +187,23 @@ function handleClefCommand(
       }
       return `[clef-guard] Command explanations are currently ${config.explainCommands ? "ON" : "OFF"}. Use: /clef explain <on|off>`;
     }
+    case "provider": {
+      if (!arg || !arg.trim()) {
+        return `[clef-guard] Current provider: ${config.provider} (model=${config.model}). Usage: /clef provider <ollama|openrouter> [model]`;
+      }
+      const provider = normalizeProvider(arg);
+      if (!provider) {
+        return `[clef-guard] Invalid provider '${arg}'. Use: ollama | openrouter`;
+      }
+      applyProvider(config, provider, parts[2]);
+      cache.clear();
+      const hasKey = Boolean(resolveApiKey(config, env));
+      return `[clef-guard] Provider set to '${provider}' (model=${config.model}, key ${config.apiKeyEnv}: ${hasKey ? "configured" : "MISSING -> fail-safe ask"}; cache cleared).`;
+    }
     case "model": {
       if (!arg || !arg.trim()) {
-        return `[clef-guard] Current model: ${config.model}. Usage: /clef model <clef:27b|clef:cloud>`;
+        const example = config.provider === "openrouter" ? PROVIDER_DEFAULTS.openrouter.model : "clef:27b|clef:cloud";
+        return `[clef-guard] Current model: ${config.model} (provider=${config.provider}). Usage: /clef model <${example}>`;
       }
       config.model = arg.trim();
       cache.clear();
@@ -334,7 +353,7 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
           }
         }
 
-        // 4. Query Cloudflare Clef on Ollama Cloud (/v1/systemone)
+        // 4. Query the configured judge: Clef on Ollama Cloud (/v1/systemone) or an OpenRouter model
         const queryResult = await queryClef(
           {
             action: evalCtx.action,
@@ -365,6 +384,7 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
             effect: "ask",
             reason: queryResult.error,
             model: config.model,
+            provider: config.provider,
             latencyMs: queryResult.latencyMs,
           });
           return;
@@ -395,6 +415,8 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
           effect: verdict.effect,
           reason: verdict.reason,
           model: queryResult.response.model || config.model,
+          provider: config.provider,
+          rationale: queryResult.response.rationale,
           latencyMs: queryResult.latencyMs,
           metrics: verdict.metrics,
         });
@@ -403,7 +425,7 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
       const cmdReg = await ctx.command.transform((editor) => {
         editor.add({
           name: "clef",
-          description: "Controla o Clef Auto-Guard (status | on | off | mode | explain | model | log)",
+          description: "Controla o Clef Auto-Guard (status | on | off | mode | provider | explain | model | log)",
           execute: async (invocation) => {
             const reply = handleClefCommand(
               invocation.prompt.text ?? "",
@@ -441,7 +463,16 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
 
 export default createClefGuardPlugin();
 
-export { resolveConfig, MODE_PRESETS, type ClefGuardConfig, type GuardMode, type Thresholds } from "./config.js";
+export {
+  resolveConfig,
+  MODE_PRESETS,
+  PROVIDER_DEFAULTS,
+  type ClefGuardConfig,
+  type ClefProvider,
+  type GuardMode,
+  type Thresholds,
+} from "./config.js";
 export { evaluateClefVerdict, type PolicyVerdict, type PolicyMetrics } from "./policy.js";
 export { runPrefilter, analyzeWorkspaceBoundary, type PrefilterResult } from "./prefilter.js";
 export { queryClef, buildClefState, SYSTEM_ONE_QUESTIONS, type ClefEvaluationInput } from "./clef-client.js";
+export { queryOpenRouter, buildOpenRouterPayload, normalizeOpenRouterVerdict } from "./openrouter-client.js";

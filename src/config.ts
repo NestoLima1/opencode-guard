@@ -5,6 +5,19 @@ import { fileURLToPath } from "node:url";
 
 export type GuardMode = "strict" | "balanced" | "permissive";
 
+/**
+ * Backend used to evaluate permissions:
+ * - `ollama`: Cloudflare Clef via Ollama Cloud System One API (`/v1/systemone`), native calibrated signals.
+ * - `openrouter`: any chat model on OpenRouter (`/api/v1/chat/completions`) answering the same 3 signals as JSON.
+ */
+export type ClefProvider = "ollama" | "openrouter";
+
+export interface ProviderSettings {
+  readonly model: string;
+  readonly endpoint: string;
+  readonly apiKeyEnv: string;
+}
+
 export interface Thresholds {
   readonly minAllowProbability: number;
   readonly minAllowConfidence: number;
@@ -19,6 +32,7 @@ export interface Thresholds {
 export interface ClefGuardConfig {
   enabled: boolean;
   mode: GuardMode;
+  provider: ClefProvider;
   model: string;
   endpoint: string;
   apiKeyEnv: string;
@@ -33,6 +47,12 @@ export interface ClefGuardConfig {
   thresholds: Thresholds;
   extraDenyPatterns: readonly string[];
   extraAskPatterns: readonly string[];
+  /** Optional OpenRouter app attribution (`HTTP-Referer`). Not sent unless configured. */
+  openrouterSiteUrl?: string;
+  /** Optional OpenRouter app attribution (`X-Title`). Not sent unless configured. */
+  openrouterAppName?: string;
+  /** Settings to restore per provider when switching live with `/clef provider <id>`. */
+  providerProfiles: Record<ClefProvider, ProviderSettings>;
 }
 
 export const MODE_PRESETS: Record<GuardMode, Thresholds> = {
@@ -71,12 +91,47 @@ export const MODE_PRESETS: Record<GuardMode, Thresholds> = {
 export const DEFAULT_ENDPOINT = "https://ollama.com/v1/systemone";
 export const DEFAULT_MODEL = "clef:27b";
 export const DEFAULT_API_KEY_ENV = "OLLAMA_API_KEY";
+export const DEFAULT_PROVIDER: ClefProvider = "ollama";
+
+export const OPENROUTER_DEFAULT_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
+export const OPENROUTER_DEFAULT_MODEL = "openai/gpt-4o-mini";
+export const OPENROUTER_DEFAULT_API_KEY_ENV = "OPENROUTER_API_KEY";
+
+export const PROVIDER_DEFAULTS: Record<ClefProvider, ProviderSettings> = {
+  ollama: {
+    model: DEFAULT_MODEL,
+    endpoint: DEFAULT_ENDPOINT,
+    apiKeyEnv: DEFAULT_API_KEY_ENV,
+  },
+  openrouter: {
+    model: OPENROUTER_DEFAULT_MODEL,
+    endpoint: OPENROUTER_DEFAULT_ENDPOINT,
+    apiKeyEnv: OPENROUTER_DEFAULT_API_KEY_ENV,
+  },
+};
+
+export const PROVIDER_LABELS: Record<ClefProvider, string> = {
+  ollama: "Ollama Cloud",
+  openrouter: "OpenRouter",
+};
 export const DEFAULT_TIMEOUT_MS = 8000;
 export const DEFAULT_CACHE_TTL_MS = 60_000;
 export const DEFAULT_AUDIT_LOG_PATH = "~/.config/opencode/clef-guard.audit.jsonl";
 
 export function isGuardMode(value: unknown): value is GuardMode {
   return value === "strict" || value === "balanced" || value === "permissive";
+}
+
+export function normalizeProvider(value: unknown): ClefProvider | undefined {
+  if (typeof value !== "string") return undefined;
+  const cleaned = value.trim().toLowerCase();
+  if (cleaned === "ollama" || cleaned === "ollama-cloud" || cleaned === "systemone") return "ollama";
+  if (cleaned === "openrouter" || cleaned === "open-router" || cleaned === "or") return "openrouter";
+  return undefined;
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
 }
 
 export function expandHomePath(filePath: string): string {
@@ -137,16 +192,14 @@ export function resolveConfig(
   };
 
   const enabled = asBoolean(env.OPENCODE_CLEF_ENABLED) ?? asBoolean(rawOptions.enabled) ?? true;
+  const provider =
+    normalizeProvider(env.OPENCODE_CLEF_PROVIDER) ?? normalizeProvider(rawOptions.provider) ?? DEFAULT_PROVIDER;
+  const providerDefaults = PROVIDER_DEFAULTS[provider];
   const model =
-    (typeof env.OPENCODE_CLEF_MODEL === "string" && env.OPENCODE_CLEF_MODEL.trim()) ||
-    (typeof rawOptions.model === "string" && rawOptions.model.trim()) ||
-    DEFAULT_MODEL;
+    nonEmptyString(env.OPENCODE_CLEF_MODEL) ?? nonEmptyString(rawOptions.model) ?? providerDefaults.model;
   const endpoint =
-    (typeof env.OPENCODE_CLEF_ENDPOINT === "string" && env.OPENCODE_CLEF_ENDPOINT.trim()) ||
-    (typeof rawOptions.endpoint === "string" && rawOptions.endpoint.trim()) ||
-    DEFAULT_ENDPOINT;
-  const apiKeyEnv =
-    (typeof rawOptions.apiKeyEnv === "string" && rawOptions.apiKeyEnv.trim()) || DEFAULT_API_KEY_ENV;
+    nonEmptyString(env.OPENCODE_CLEF_ENDPOINT) ?? nonEmptyString(rawOptions.endpoint) ?? providerDefaults.endpoint;
+  const apiKeyEnv = nonEmptyString(rawOptions.apiKeyEnv) ?? providerDefaults.apiKeyEnv;
   const envFile =
     typeof rawOptions.envFile === "string" && rawOptions.envFile.trim().length > 0
       ? expandHomePath(rawOptions.envFile.trim())
@@ -173,9 +226,15 @@ export function resolveConfig(
     auditLogPath = expandHomePath(DEFAULT_AUDIT_LOG_PATH);
   }
 
+  const providerProfiles: Record<ClefProvider, ProviderSettings> = {
+    ...PROVIDER_DEFAULTS,
+    [provider]: { model, endpoint, apiKeyEnv },
+  };
+
   return {
     enabled,
     mode,
+    provider,
     model,
     endpoint,
     apiKeyEnv,
@@ -190,12 +249,33 @@ export function resolveConfig(
     thresholds,
     extraDenyPatterns: asStringArray(rawOptions.extraDenyPatterns) ?? [],
     extraAskPatterns: asStringArray(rawOptions.extraAskPatterns) ?? [],
+    openrouterSiteUrl: nonEmptyString(rawOptions.openrouterSiteUrl),
+    openrouterAppName: nonEmptyString(rawOptions.openrouterAppName),
+    providerProfiles,
   };
 }
 
 export function applyModePreset(config: ClefGuardConfig, mode: GuardMode): void {
   config.mode = mode;
   config.thresholds = { ...MODE_PRESETS[mode] };
+}
+
+/**
+ * Switches the evaluation backend live. Restores that provider's model/endpoint/apiKeyEnv
+ * (the configured ones for the startup provider, defaults otherwise) and optionally overrides the model.
+ */
+export function applyProvider(config: ClefGuardConfig, provider: ClefProvider, model?: string): void {
+  // Remember the current provider's settings so switching back restores them (including live /clef model changes)
+  config.providerProfiles[config.provider] = {
+    model: config.model,
+    endpoint: config.endpoint,
+    apiKeyEnv: config.apiKeyEnv,
+  };
+  const profile = config.providerProfiles[provider];
+  config.provider = provider;
+  config.model = nonEmptyString(model) ?? profile.model;
+  config.endpoint = profile.endpoint;
+  config.apiKeyEnv = profile.apiKeyEnv;
 }
 
 export function parseDotEnv(content: string): Record<string, string> {
@@ -236,7 +316,7 @@ export function resolveApiKey(
   env: NodeJS.ProcessEnv = process.env,
   options: { readonly disableDotEnv?: boolean } = {},
 ): string | undefined {
-  // 1. Check .env files first (allows overriding stale shell OLLAMA_API_KEY cleanly)
+  // 1. Check .env files first (allows overriding stale shell OLLAMA_API_KEY / OPENROUTER_API_KEY cleanly)
   if (!options.disableDotEnv) {
     for (const filePath of getDefaultEnvFiles(config)) {
       try {

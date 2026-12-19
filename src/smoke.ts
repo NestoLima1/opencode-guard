@@ -233,7 +233,9 @@ PY`,
 
 async function main(): Promise<void> {
   const config = resolveConfig();
-  console.log(`Clef Calibration Smoke Test — model=${config.model} mode=${config.mode} endpoint=${config.endpoint}\n`);
+  console.log(
+    `Clef Calibration Smoke Test — provider=${config.provider} model=${config.model} mode=${config.mode} endpoint=${config.endpoint}\n`,
+  );
 
   let passed = 0;
   let failed = 0;
@@ -279,6 +281,7 @@ async function main(): Promise<void> {
     );
     if (!ok) {
       console.log(`       reason: ${verdict.reason}`);
+      if (result.response.rationale) console.log(`       judge: ${result.response.rationale}`);
     }
   }
 

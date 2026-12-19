@@ -2,13 +2,13 @@
 
 Este arquivo instrui **agentes de IA** (OpenCode, Claude Code, Codex, etc.) a instalar e configurar o plugin **`opencode-clef-guard`** na máquina do usuário que clonou este repositório.
 
-O `opencode-clef-guard` é um plugin de **Auto Mode** para o **OpenCode v2 (`>= 2.4.0`)** que avalia pedidos de permissão (`ask`) usando o modelo **Clef (`clef:27b`)** da Cloudflare via **Ollama Cloud** (`https://ollama.com/v1/systemone`).
+O `opencode-clef-guard` é um plugin de **Auto Mode** para o **OpenCode v2 (`>= 2.4.0`)** que avalia pedidos de permissão (`ask`) usando o modelo **Clef (`clef:27b`)** da Cloudflare via **Ollama Cloud** (`https://ollama.com/v1/systemone`) — ou, se o usuário preferir, **qualquer modelo do OpenRouter** (`https://openrouter.ai/api/v1/chat/completions`).
 
 ---
 
 ## Regras de Segurança Antes de Começar
 
-- **Nunca** leia em voz alta, imprima no terminal, grave em logs ou commite chaves reais de API (`.env` ou `OLLAMA_API_KEY`).
+- **Nunca** leia em voz alta, imprima no terminal, grave em logs ou commite chaves reais de API (`.env`, `OLLAMA_API_KEY` ou `OPENROUTER_API_KEY`).
 - **Nunca** sobrescreva o `~/.config/opencode/opencode.jsonc` inteiro do usuário — sempre leia o arquivo atual e faça edição cirúrgica preservando comentários, plugins e regras existentes.
 - **Nunca** altere as regras `"permissions"` existentes do usuário sem perguntar antes.
 
@@ -40,13 +40,19 @@ npm test
 
 Confirme que `dist/index.js` foi gerado e que todos os testes unitários passaram.
 
-### 3. Configurar a chave da API do Ollama Cloud (`.env`)
+### 3. Escolher o provedor e configurar a chave da API (`.env`)
 
-O plugin precisa de uma chave `OLLAMA_API_KEY` do Ollama Cloud (<https://ollama.com/settings/keys>).
-Ele procura a chave automaticamente nesta ordem:
+Pergunte ao usuário qual provedor ele quer usar como juiz:
+
+| Provedor | Opção `"provider"` | Chave | Onde gerar |
+| --- | --- | --- | --- |
+| Ollama Cloud + Clef *(padrão, recomendado)* | `"ollama"` (ou omitir) | `OLLAMA_API_KEY` | <https://ollama.com/settings/keys> |
+| OpenRouter (qualquer modelo de chat) | `"openrouter"` | `OPENROUTER_API_KEY` | <https://openrouter.ai/settings/keys> |
+
+O plugin procura a chave automaticamente nesta ordem:
 1. `.env` na raiz deste repositório (recomendado)
 2. `~/.config/opencode/.env`
-3. Variável de ambiente `OLLAMA_API_KEY` no shell
+3. Variável de ambiente (`OLLAMA_API_KEY` / `OPENROUTER_API_KEY`) no shell
 
 Procedimento:
 1. Verifique apenas se `.env` já existe (sem imprimir seu conteúdo):
@@ -57,11 +63,13 @@ Procedimento:
    ```bash
    cp .env.example .env
    ```
-3. Peça ao usuário para gerar uma chave em <https://ollama.com/settings/keys> e colar em `.env` no formato:
+3. Peça ao usuário para gerar a chave do provedor escolhido e colar em `.env` no formato:
    ```env
    OLLAMA_API_KEY=sua_chave_aqui
+   # ou, para o OpenRouter:
+   OPENROUTER_API_KEY=sua_chave_aqui
    ```
-   > **Nota sobre o modelo:** chamando `https://ollama.com/v1/systemone` diretamente (padrão), use `"model": "clef:27b"`. O alias `"clef:cloud"` só é usado se o endpoint apontar para um daemon local do Ollama.
+   > **Nota sobre o modelo:** chamando `https://ollama.com/v1/systemone` diretamente (padrão), use `"model": "clef:27b"`. O alias `"clef:cloud"` só é usado se o endpoint apontar para um daemon local do Ollama. Com `"provider": "openrouter"`, use um slug de modelo do OpenRouter (padrão `"openai/gpt-4o-mini"`).
 
 ### 4. Registrar o plugin no OpenCode (`~/.config/opencode/opencode.jsonc`)
 
@@ -81,6 +89,8 @@ Procedimento:
   ]
 }
 ```
+
+   Se o usuário escolheu o OpenRouter, use `"provider": "openrouter"` e um slug do OpenRouter em `"model"` (ex.: `"openai/gpt-4o-mini"`).
 
 3. **Atenção às regras `"permissions"`**:
    - O `clef-guard` **só avalia ações que caem em `"ask"`**. Ele respeita estritamente o que já está configurado como `"allow"` ou `"deny"`.
@@ -107,6 +117,7 @@ Informe ao usuário que ele já pode controlar o plugin ao vivo dentro de qualqu
 - `/clef status` — verifica se o plugin está `ON`, o modo ativo, se a API key foi detectada e as estatísticas da sessão
 - `/clef strict` | `/clef balanced` | `/clef permissive` — alterna o rigor ao vivo (também aceita `/clef balance` ou `/clef mode <modo>`)
 - `/clef explain on` / `/clef explain off` — ativa/desativa a instrução para o modelo explicar o que cada comando faz e por quê
+- `/clef provider <ollama|openrouter> [modelo]` — troca o provedor de avaliação ao vivo
 - `/clef on` / `/clef off` — liga ou pausa o Auto Mode sem reiniciar o OpenCode
 - `/clef log` — mostra as últimas decisões (ou inspecionar `~/.config/opencode/clef-guard.audit.jsonl`)
 
@@ -115,5 +126,5 @@ Informe ao usuário que ele já pode controlar o plugin ao vivo dentro de qualqu
 ## Troubleshooting Rápido
 
 - **Comando `/clef` não aparece no OpenCode:** confirme que `dist/index.js` existe (`npm run build`), que `"package"` em `~/.config/opencode/opencode.jsonc` aponta para o caminho absoluto da raiz do repo, e rode `opencode reload`.
-- **Tudo continua pedindo aprovação manual (`ask`):** rode `/clef status` no OpenCode. Se mostrar `MISSING` na API key ou `errors > 0`, o plugin entrou em modo *fail-safe* (`ask`) — verifique a chave no `.env` e a conectividade com `https://ollama.com/v1/systemone`.
+- **Tudo continua pedindo aprovação manual (`ask`):** rode `/clef status` no OpenCode. Se mostrar `MISSING` na API key ou `errors > 0`, o plugin entrou em modo *fail-safe* (`ask`) — verifique a chave no `.env` e a conectividade com o endpoint do provedor (`https://ollama.com/v1/systemone` ou `https://openrouter.ai/api/v1/chat/completions`). No OpenRouter, erros HTTP `402` indicam falta de créditos e `404` costuma indicar slug de modelo inválido.
 - **Quer ajustar o rigor ou padrões específicos:** o usuário pode configurar `mode`, `thresholds`, `extraAskPatterns`, `extraDenyPatterns`, `actions` e `ignoreActions` em `"options"` no `opencode.jsonc` (veja todas as opções no `README.md`).

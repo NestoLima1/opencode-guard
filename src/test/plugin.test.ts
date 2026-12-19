@@ -328,6 +328,74 @@ describe("clef-guard plugin integration", () => {
     await harness.dispose();
   });
 
+  it("evaluates through OpenRouter when configured and switches providers live via /clef provider", async () => {
+    const urls: string[] = [];
+    const models: unknown[] = [];
+    const harness = await setupHarness(
+      { provider: "openrouter", cacheTtlMs: 0 },
+      async (url, init) => {
+        urls.push(String(url));
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        models.push(body.model);
+        if (String(url).includes("openrouter.ai")) {
+          return new Response(
+            JSON.stringify({
+              model: String(body.model),
+              choices: [
+                {
+                  message: {
+                    role: "assistant",
+                    content: JSON.stringify({
+                      reason: "Routine local test run.",
+                      choice: "allow",
+                      p_allow: 0.95,
+                      p_ask: 0.04,
+                      p_deny: 0.01,
+                      confidence: 0.9,
+                      risk_score: 0.3,
+                      secret_risk: 0.02,
+                    }),
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return mockClefResponse({ choice: "allow", allow: 0.96, ask: 0.03, deny: 0.01, confidence: 0.92, riskScore: 0.2, secretRisk: 0.02 });
+      },
+      { OPENROUTER_API_KEY: "sk-or-test", OLLAMA_API_KEY: "test-key" },
+    );
+
+    const viaOpenRouter = await harness.evaluate({ action: "shell", resources: ["npm test"], effect: "ask" });
+    assert.equal(viaOpenRouter.effect, "allow");
+    assert.equal(urls.at(-1), "https://openrouter.ai/api/v1/chat/completions");
+
+    const status = await harness.runClefCommand("sess-1", "/clef status");
+    assert.ok(status.includes("provider=openrouter"));
+    assert.ok(status.includes("OPENROUTER_API_KEY"));
+
+    const log = await harness.runClefCommand("sess-1", "/clef log");
+    assert.ok(log.includes('judge="Routine local test run."'));
+
+    const toOllama = await harness.runClefCommand("sess-1", "/clef provider ollama");
+    assert.ok(toOllama.includes("Provider set to 'ollama'"));
+    assert.ok(toOllama.includes("model=clef:27b"));
+    await harness.evaluate({ action: "shell", resources: ["npm test"], effect: "ask" });
+    assert.equal(urls.at(-1), "https://ollama.com/v1/systemone");
+
+    const toOpenRouter = await harness.runClefCommand("sess-1", "/clef provider openrouter google/gemini-flash");
+    assert.ok(toOpenRouter.includes("model=google/gemini-flash"));
+    await harness.evaluate({ action: "shell", resources: ["npm test"], effect: "ask" });
+    assert.equal(urls.at(-1), "https://openrouter.ai/api/v1/chat/completions");
+    assert.equal(models.at(-1), "google/gemini-flash");
+
+    const invalid = await harness.runClefCommand("sess-1", "/clef provider bogus");
+    assert.ok(invalid.includes("Invalid provider"));
+
+    await harness.dispose();
+  });
+
   it("instructs OpenCode model to explain commands and forwards description + rawCommand to Clef", async () => {
     let capturedState = "";
     const harness = await setupHarness({}, async (_url, init) => {
