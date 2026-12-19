@@ -121,6 +121,18 @@ Informe ao usuário que ele já pode controlar o plugin ao vivo dentro de qualqu
 - `/clef on` / `/clef off` — liga ou pausa o Auto Mode sem reiniciar o OpenCode
 - `/clef log` — mostra as últimas decisões (ou inspecionar `~/.config/opencode/clef-guard.audit.jsonl`)
 
+Também informe que o `setup.sh` troca a chave e desinstala:
+
+- `./setup.sh chave` — troca a chave de API (pergunta se é do Ollama ou do OpenRouter, sem mostrar a chave na tela)
+- `./setup.sh desinstalar` — tira o plugin do OpenCode e apaga os arquivos gerados pela instalação
+
+---
+
+## Trocar a chave ou desinstalar (pedido do usuário)
+
+- **Trocar a chave:** peça para o **usuário** rodar `./setup.sh chave` no terminal dele (a chave é digitada sem aparecer na tela). Não peça para ele colar a chave no chat. Se o usuário fizer questão de que você rode, use `OLLAMA_API_KEY=nova_chave ./setup.sh chave` ou `OPENROUTER_API_KEY=nova_chave ./setup.sh chave openrouter`, sem imprimir nem registrar a chave.
+- **Desinstalar:** rode `./setup.sh desinstalar`. Sem terminal interativo, ele tira o plugin do OpenCode e apaga `node_modules`/`dist`, mas **mantém** o `.env` com as chaves e o histórico de decisões. Pergunte ao usuário antes de apagar esses arquivos.
+
 ---
 
 ## Troubleshooting Rápido

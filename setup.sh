@@ -1,18 +1,34 @@
 #!/usr/bin/env bash
 #
-# Configura o plugin Clef Guard no OpenCode.
+# Instala, troca a chave de API ou desinstala o plugin Clef Guard no OpenCode.
 #
 # Como usar (dentro da pasta do plugin):
-#   ./setup.sh
+#   ./setup.sh                    instala ou atualiza o plugin
+#   ./setup.sh chave              troca a chave de API (do Ollama ou do OpenRouter)
+#   ./setup.sh chave openrouter   troca direto a chave do OpenRouter (ou: chave ollama)
+#   ./setup.sh desinstalar        tira o plugin do OpenCode
+#   ./setup.sh ajuda              mostra como usar
 #
-# O que este script faz:
+# Instalar:
 #   1. Confere se o computador tem o Node.js 22 (ou mais novo).
 #   2. Instala e prepara o plugin.
 #   3. Pede sua chave do Ollama, só se ela ainda não estiver salva.
 #   4. Coloca o plugin na lista do OpenCode (guarda uma cópia do arquivo antes).
 #   5. Recarrega o OpenCode.
 #
-# Ele não muda nenhuma outra configuração sua e pode ser rodado de novo
+# Trocar a chave:
+#   Pergunta de qual serviço é a chave e salva a nova no .env do plugin.
+#   Sem terminal para perguntar (ex.: agente de IA), use a variável:
+#     OLLAMA_API_KEY=nova_chave ./setup.sh chave
+#     OPENROUTER_API_KEY=nova_chave ./setup.sh chave openrouter
+#
+# Desinstalar:
+#   1. Tira o plugin da lista do OpenCode (guarda uma cópia do arquivo antes).
+#   2. Apaga os arquivos que a instalação criou (node_modules e dist) e, se você
+#      quiser, as chaves salvas e o histórico de decisões.
+#   3. Recarrega o OpenCode.
+#
+# Nenhum modo muda outras configurações suas, e todos podem ser rodados de novo
 # quantas vezes você quiser.
 
 if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
@@ -25,7 +41,7 @@ PASTA="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 PASTA_OPENCODE="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
 CHAVE_DO_PLUGIN="$PASTA/.env"
 CHAVE_GERAL="$HOME/.config/opencode/.env"
-SITE_DA_CHAVE="https://ollama.com/settings/keys"
+HISTORICO="$HOME/.config/opencode/clef-guard.audit.jsonl"
 
 etapa() { printf '\n%s\n' "$1"; }
 ok()    { printf '  ✓ %s\n' "$1"; }
@@ -45,42 +61,135 @@ silencioso() {
   return 1
 }
 
-# Mostra a chave do Ollama guardada num arquivo .env (nada, se não tiver).
+# Diz se dá para fazer perguntas para a pessoa (se tem um terminal aberto).
+tem_terminal() { { : </dev/tty; } 2>/dev/null; }
+
+# Faz uma pergunta de sim ou não. Só "s" ou "sim" contam como sim.
+confirmar() {
+  local resposta=""
+  printf '%s' "$1"
+  IFS= read -r resposta </dev/tty || resposta=""
+  case "$(printf '%s' "$resposta" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
+    s | sim | y | yes) return 0 ;;
+  esac
+  return 1
+}
+
+# Separa o nome do serviço da chave: "ollama" ou "openrouter" (nada, se não conhecer).
+provedor_valido() {
+  case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
+    ollama | ollama-cloud) echo "ollama" ;;
+    openrouter | open-router | or) echo "openrouter" ;;
+  esac
+}
+
+# Preenche VAR_DA_CHAVE, NOME_DO_SERVICO e SITE_DA_CHAVE para o serviço escolhido.
+dados_do_provedor() {
+  case "$1" in
+    openrouter)
+      VAR_DA_CHAVE="OPENROUTER_API_KEY"
+      NOME_DO_SERVICO="OpenRouter"
+      SITE_DA_CHAVE="https://openrouter.ai/settings/keys"
+      ;;
+    *)
+      VAR_DA_CHAVE="OLLAMA_API_KEY"
+      NOME_DO_SERVICO="Ollama"
+      SITE_DA_CHAVE="https://ollama.com/settings/keys"
+      ;;
+  esac
+}
+
+# Mostra a chave guardada num arquivo .env (nada, se não tiver).
+# $1 = arquivo, $2 = nome da variável (OLLAMA_API_KEY, se não disser).
 ler_chave() {
+  local variavel="${2:-OLLAMA_API_KEY}"
   [ -f "$1" ] || return 0
-  grep -E '^[[:space:]]*(export[[:space:]]+)?OLLAMA_API_KEY[[:space:]]*=' "$1" 2>/dev/null \
+  grep -E "^[[:space:]]*(export[[:space:]]+)?${variavel}[[:space:]]*=" "$1" 2>/dev/null \
     | tail -n 1 \
     | sed -E -e 's/^[^=]*=//' -e 's/^[[:space:]]+//' -e 's/[[:space:]]+$//' \
              -e 's/^"(.*)"$/\1/' -e "s/^'(.*)'\$/\\1/" \
     || true
 }
 
-# Uma chave vazia ou o texto de exemplo não contam como chave.
+# Uma chave vazia, com espaço ou o texto de exemplo não contam como chave.
 chave_valida() {
   case "$1" in
-    "" | *your_ollama_cloud_api_key_here* | *sua_chave_aqui* | *[[:space:]]*) return 1 ;;
+    "" | *your_*_api_key_here* | *sua_chave_aqui* | *[[:space:]]*) return 1 ;;
   esac
   return 0
 }
 
 # Salva a chave no .env do plugin, mantendo o resto do arquivo como estava.
+# $1 = nome da variável, $2 = chave.
 salvar_chave() {
-  local resto=""
+  local variavel="$1" resto=""
   if [ -f "$CHAVE_DO_PLUGIN" ]; then
     chmod 600 "$CHAVE_DO_PLUGIN"
-    resto="$(grep -vE '^[[:space:]]*(export[[:space:]]+)?OLLAMA_API_KEY[[:space:]]*=' "$CHAVE_DO_PLUGIN" || true)"
+    resto="$(grep -vE "^[[:space:]]*(export[[:space:]]+)?${variavel}[[:space:]]*=" "$CHAVE_DO_PLUGIN" || true)"
   fi
   (
     umask 077
     {
       if [ -n "$resto" ]; then printf '%s\n' "$resto"; fi
-      printf 'OLLAMA_API_KEY=%s\n' "$1"
+      printf '%s=%s\n' "$variavel" "$2"
     } >"$CHAVE_DO_PLUGIN"
   )
   chmod 600 "$CHAVE_DO_PLUGIN"
 }
 
-principal() {
+# Pede a chave sem mostrar na tela e deixa a resposta em CHAVE_DIGITADA.
+# Com $1 = "pode_cancelar", apertar Enter sem colar nada cancela (CHAVE_DIGITADA fica vazia).
+perguntar_chave() {
+  local chave=""
+  CHAVE_DIGITADA=""
+  while :; do
+    printf '  Cole a chave aqui e aperte Enter (ela não aparece na tela): '
+    IFS= read -rs chave </dev/tty || chave=""
+    printf '\n'
+    chave="$(printf '%s' "$chave" | tr -d '[:space:]')"
+    if chave_valida "$chave"; then
+      CHAVE_DIGITADA="$chave"
+      return 0
+    fi
+    if [ "${1:-}" = "pode_cancelar" ]; then
+      [ -z "$chave" ] && return 0
+      aviso "Não recebi uma chave válida. Tente de novo (ou aperte Enter sem colar nada para cancelar)."
+    else
+      aviso "Não recebi uma chave válida. Tente de novo (ou aperte Ctrl+C para sair)."
+    fi
+  done
+}
+
+# Recarrega o OpenCode, se ele estiver instalado.
+recarregar_opencode() {
+  if command -v opencode >/dev/null 2>&1 && opencode reload >/dev/null 2>&1; then
+    ok "OpenCode recarregado"
+  else
+    aviso "Se o OpenCode estiver aberto, feche e abra de novo para a mudança aparecer."
+  fi
+}
+
+mostrar_ajuda() {
+  cat <<AJUDA
+Plugin $NOME para o OpenCode
+
+Como usar (dentro da pasta do plugin):
+  ./setup.sh                    instala ou atualiza o plugin
+  ./setup.sh chave              troca a chave de API (do Ollama ou do OpenRouter)
+  ./setup.sh chave openrouter   troca direto a chave do OpenRouter (ou: chave ollama)
+  ./setup.sh desinstalar        tira o plugin do OpenCode
+  ./setup.sh ajuda              mostra esta ajuda
+
+Sem terminal para perguntar (ex.: agente de IA), passe a chave pela variável:
+  OLLAMA_API_KEY=nova_chave ./setup.sh chave
+  OPENROUTER_API_KEY=nova_chave ./setup.sh chave openrouter
+AJUDA
+}
+
+# =============================================================================
+# Instalar
+# =============================================================================
+instalar() {
   printf 'Configurando o plugin %s no OpenCode\n' "$NOME"
 
   # 1. Conferir o computador ---------------------------------------------------
@@ -130,29 +239,24 @@ principal() {
 
   # 3. Chave do Ollama ---------------------------------------------------------
   etapa "3/5 · Chave do Ollama"
-  local chave_aqui chave_geral chave=""
-  chave_aqui="$(ler_chave "$CHAVE_DO_PLUGIN")"
-  chave_geral="$(ler_chave "$CHAVE_GERAL")"
+  dados_do_provedor ollama
+  local chave_aqui chave_geral
+  chave_aqui="$(ler_chave "$CHAVE_DO_PLUGIN" "$VAR_DA_CHAVE")"
+  chave_geral="$(ler_chave "$CHAVE_GERAL" "$VAR_DA_CHAVE")"
   if chave_valida "$chave_aqui"; then
     ok "Sua chave já estava salva."
   elif [ -z "$chave_aqui" ] && chave_valida "$chave_geral"; then
     ok "Sua chave já estava salva em $CHAVE_GERAL."
   elif chave_valida "${OLLAMA_API_KEY:-}"; then
-    salvar_chave "$OLLAMA_API_KEY"
+    salvar_chave "$VAR_DA_CHAVE" "$OLLAMA_API_KEY"
     ok "Usei a chave do Ollama que já estava no seu terminal e salvei em $CHAVE_DO_PLUGIN."
   else
-    { : </dev/tty; } 2>/dev/null \
+    tem_terminal \
       || falha "Preciso da sua chave do Ollama, mas não consigo perguntar por aqui. Rode assim: OLLAMA_API_KEY=sua_chave ./setup.sh"
     echo "  O plugin precisa da sua chave do Ollama para funcionar."
     echo "  Crie ou copie uma em: $SITE_DA_CHAVE"
-    until chave_valida "$chave"; do
-      printf '  Cole a chave aqui e aperte Enter (ela não aparece na tela): '
-      IFS= read -rs chave </dev/tty || chave=""
-      printf '\n'
-      chave="$(printf '%s' "$chave" | tr -d '[:space:]')"
-      chave_valida "$chave" || aviso "Não recebi uma chave válida. Tente de novo (ou aperte Ctrl+C para sair)."
-    done
-    salvar_chave "$chave"
+    perguntar_chave
+    salvar_chave "$VAR_DA_CHAVE" "$CHAVE_DIGITADA"
     ok "Chave salva em $CHAVE_DO_PLUGIN (só você consegue abrir esse arquivo)."
   fi
 
@@ -167,7 +271,7 @@ principal() {
   else
     config="$PASTA_OPENCODE/opencode.jsonc"
   fi
-  saida="$(CONFIG="$config" PLUGIN="$PASTA" node -e "$(codigo_que_edita_a_config)" 2>/dev/null)" || codigo=$?
+  saida="$(ACAO=colocar CONFIG="$config" PLUGIN="$PASTA" node -e "$(codigo_que_edita_a_config)" 2>/dev/null)" || codigo=$?
   case "$codigo" in
     0)
       ok "Plugin colocado em $config"
@@ -200,20 +304,240 @@ principal() {
   if [ "$falta_passo_manual" -eq 1 ]; then
     printf '\nQuase lá! Falta só o ajuste manual que aparece acima.\n\n'
   else
-    printf '\nPronto! O plugin %s está configurado.\n%s\n\n' "$NOME" "$DICA_FINAL"
+    printf '\nPronto! O plugin %s está configurado.\n%s\n' "$NOME" "$DICA_FINAL"
+    printf 'Para trocar a chave depois: ./setup.sh chave\n\n'
   fi
 }
 
-# Coloca { "package": "<pasta do plugin>" } na lista "plugins" do arquivo de
-# configuração do OpenCode, sem apagar comentários nem mexer no resto.
-# Respostas: 0 = colocou, 10 = já estava lá, 11 = já está lá vindo de outra
-# pasta, 2 = não deu para mexer no arquivo com segurança.
+# =============================================================================
+# Trocar a chave de API
+# =============================================================================
+trocar_chave() {
+  local provedor="" pedido="${1:-}"
+  printf 'Trocando a chave de API do plugin %s\n' "$NOME"
+
+  if [ -n "$pedido" ]; then
+    provedor="$(provedor_valido "$pedido")"
+    [ -n "$provedor" ] || falha "Não conheço o serviço \"$pedido\". Use: ./setup.sh chave ollama  ou  ./setup.sh chave openrouter"
+  fi
+
+  if tem_terminal; then
+    # Com terminal, sempre pergunta a chave nova (uma chave antiga no terminal não conta).
+    if [ -z "$provedor" ]; then
+      local escolha=""
+      echo
+      echo "  De qual serviço é a chave que você quer trocar?"
+      echo "    1) Ollama (o padrão do plugin)"
+      echo "    2) OpenRouter"
+      while [ -z "$provedor" ]; do
+        printf '  Digite 1 ou 2 e aperte Enter (ou só Enter para cancelar): '
+        IFS= read -r escolha </dev/tty || escolha=""
+        escolha="$(printf '%s' "$escolha" | tr -d '[:space:]')"
+        case "$escolha" in
+          "") printf '\nTudo bem, nada mudou.\n\n'; return 0 ;;
+          1) provedor="ollama" ;;
+          2) provedor="openrouter" ;;
+          *) provedor="$(provedor_valido "$escolha")"
+             [ -n "$provedor" ] || aviso "Não entendi. Digite 1 para Ollama ou 2 para OpenRouter." ;;
+        esac
+      done
+    fi
+    dados_do_provedor "$provedor"
+    etapa "Chave do $NOME_DO_SERVICO"
+    local chave_atual
+    chave_atual="$(ler_chave "$CHAVE_DO_PLUGIN" "$VAR_DA_CHAVE")"
+    if chave_valida "$chave_atual"; then
+      echo "  Você já tem uma chave do $NOME_DO_SERVICO salva. A nova vai ficar no lugar dela."
+    fi
+    echo "  Crie ou copie uma chave em: $SITE_DA_CHAVE"
+    perguntar_chave pode_cancelar
+    if [ -z "$CHAVE_DIGITADA" ]; then
+      printf '\nTudo bem, nada mudou.\n\n'
+      return 0
+    fi
+  else
+    # Sem terminal: a chave nova vem da variável (OLLAMA_API_KEY ou OPENROUTER_API_KEY).
+    if [ -z "$provedor" ]; then
+      local tem_ollama=0 tem_openrouter=0
+      if chave_valida "${OLLAMA_API_KEY:-}"; then tem_ollama=1; fi
+      if chave_valida "${OPENROUTER_API_KEY:-}"; then tem_openrouter=1; fi
+      if [ "$tem_ollama" -eq 1 ] && [ "$tem_openrouter" -eq 0 ]; then provedor="ollama"; fi
+      if [ "$tem_openrouter" -eq 1 ] && [ "$tem_ollama" -eq 0 ]; then provedor="openrouter"; fi
+      if [ "$tem_ollama" -eq 1 ] && [ "$tem_openrouter" -eq 1 ]; then
+        falha "Achei chave do Ollama e do OpenRouter no terminal. Diga qual trocar: ./setup.sh chave ollama  ou  ./setup.sh chave openrouter"
+      fi
+      [ -n "$provedor" ] \
+        || falha "Não consigo perguntar por aqui. Rode assim: OLLAMA_API_KEY=nova_chave ./setup.sh chave  (ou OPENROUTER_API_KEY=nova_chave ./setup.sh chave openrouter)"
+    fi
+    dados_do_provedor "$provedor"
+    etapa "Chave do $NOME_DO_SERVICO"
+    CHAVE_DIGITADA="${!VAR_DA_CHAVE:-}"
+    chave_valida "$CHAVE_DIGITADA" \
+      || falha "Não consigo perguntar por aqui. Rode assim: $VAR_DA_CHAVE=nova_chave ./setup.sh chave $provedor"
+  fi
+
+  local mudou=1
+  if [ "$CHAVE_DIGITADA" = "$(ler_chave "$CHAVE_DO_PLUGIN" "$VAR_DA_CHAVE")" ]; then
+    mudou=0
+    ok "Essa já era a chave salva. Não mudei nada."
+  else
+    salvar_chave "$VAR_DA_CHAVE" "$CHAVE_DIGITADA"
+    ok "Chave do $NOME_DO_SERVICO salva em $CHAVE_DO_PLUGIN (só você consegue abrir esse arquivo)."
+  fi
+
+  # Avisos sobre coisas que podem impedir a chave nova de ser usada
+  if [ -n "$(ler_chave "$CHAVE_DO_PLUGIN" OPENCODE_CLEF_API_KEY)" ]; then
+    aviso "Esse arquivo também tem OPENCODE_CLEF_API_KEY, que passa na frente de qualquer outra chave."
+    aviso "Apague essa linha de $CHAVE_DO_PLUGIN para o plugin usar a chave nova."
+  fi
+  if [ ! -f "$PASTA/dist/index.js" ]; then
+    aviso "O plugin ainda não está instalado. Para instalar, rode: ./setup.sh"
+  fi
+  if [ "$provedor" = "openrouter" ]; then
+    echo "  Lembrete: o plugin só usa essa chave com o OpenRouter ligado. No OpenCode, digite"
+    echo "  /clef provider openrouter  (ou coloque \"provider\": \"openrouter\" nas opções do plugin)."
+  fi
+
+  if [ "$mudou" -eq 1 ]; then
+    printf '\nPronto! A chave nova já vale na próxima ação avaliada, sem precisar reiniciar o OpenCode.\n%s\n\n' "$DICA_FINAL"
+  else
+    printf '\nTudo certo, a chave já era essa.\n\n'
+  fi
+}
+
+# =============================================================================
+# Desinstalar
+# =============================================================================
+desinstalar() {
+  printf 'Desinstalando o plugin %s do OpenCode\n' "$NOME"
+
+  local pode_perguntar=0
+  if tem_terminal; then
+    pode_perguntar=1
+    echo
+    if ! confirmar "  O plugin vai sair do OpenCode (suas outras configurações não mudam). Continuar? [s/N] "; then
+      printf '\nTudo bem, nada mudou.\n\n'
+      return 0
+    fi
+  fi
+
+  # 1. Tirar o plugin da lista do OpenCode -------------------------------------
+  etapa "1/3 · Tirando o plugin do OpenCode"
+  local config saida codigo tirou=0 falta_passo_manual=0 linha
+  for config in "$PASTA_OPENCODE/opencode.jsonc" "$PASTA_OPENCODE/opencode.json"; do
+    [ -f "$config" ] || continue
+    if ! command -v node >/dev/null 2>&1; then
+      # Sem Node.js não dá para editar com segurança: só confere se a pasta aparece no arquivo
+      if grep -qF "$PASTA" "$config" 2>/dev/null; then
+        aviso "O Node.js não está instalado, então não consigo mexer em $config sozinho."
+        echo "    Abra esse arquivo e apague da lista \"plugins\" a linha com $PASTA"
+        falta_passo_manual=1
+      fi
+      continue
+    fi
+    saida=""
+    codigo=0
+    saida="$(ACAO=tirar CONFIG="$config" PLUGIN="$PASTA" node -e "$(codigo_que_edita_a_config)" 2>/dev/null)" || codigo=$?
+    case "$codigo" in
+      0)
+        tirou=1
+        ok "Plugin tirado de $config"
+        while IFS= read -r linha; do
+          case "$linha" in copia=*) ok "Cópia do arquivo de antes: ${linha#copia=}" ;; esac
+        done <<<"$saida"
+        ;;
+      10) ;;
+      *)
+        aviso "Não consegui mexer no arquivo $config sozinho."
+        echo "    Abra esse arquivo e apague da lista \"plugins\" a linha com $PASTA"
+        falta_passo_manual=1
+        ;;
+    esac
+    while IFS= read -r linha; do
+      case "$linha" in
+        outra=*) aviso "O OpenCode também usa o $NOME de outro lugar: ${linha#outra=} (não mexi nisso)." ;;
+      esac
+    done <<<"$saida"
+  done
+  if [ "$tirou" -eq 0 ] && [ "$falta_passo_manual" -eq 0 ]; then
+    ok "O plugin não estava na lista do OpenCode."
+  fi
+
+  # 2. Apagar os arquivos --------------------------------------------------------
+  etapa "2/3 · Apagando os arquivos"
+  if [ "$falta_passo_manual" -eq 1 ]; then
+    # Se o OpenCode ainda carrega o plugin desta pasta, apagar dist/ faria ele dar erro ao abrir
+    aviso "Não apaguei nada porque o plugin ainda pode estar na lista do OpenCode."
+  else
+    local apagou=""
+    if [ -d "$PASTA/node_modules" ] && [ ! -L "$PASTA/node_modules" ]; then
+      rm -rf "$PASTA/node_modules"
+      apagou="node_modules"
+    fi
+    if [ -d "$PASTA/dist" ]; then
+      rm -rf "$PASTA/dist"
+      apagou="${apagou:+$apagou e }dist"
+    fi
+    if [ -n "$apagou" ]; then
+      ok "Apaguei os arquivos que a instalação criou ($apagou)."
+    else
+      ok "Não tinha arquivos da instalação para apagar."
+    fi
+
+    if [ -f "$CHAVE_DO_PLUGIN" ]; then
+      if [ "$pode_perguntar" -eq 1 ] \
+        && confirmar "  Apagar também suas chaves de API salvas em $CHAVE_DO_PLUGIN? [s/N] "; then
+        rm -f "$CHAVE_DO_PLUGIN"
+        ok "Chaves apagadas."
+      else
+        ok "Mantive suas chaves em $CHAVE_DO_PLUGIN (é só rodar ./setup.sh de novo para voltar)."
+      fi
+    fi
+    if chave_valida "$(ler_chave "$CHAVE_GERAL" OLLAMA_API_KEY)" \
+      || chave_valida "$(ler_chave "$CHAVE_GERAL" OPENROUTER_API_KEY)"; then
+      aviso "Também tem chave em $CHAVE_GERAL. Não mexi nesse arquivo porque outras coisas podem usar ele."
+    fi
+
+    if [ -f "$HISTORICO" ]; then
+      if [ "$pode_perguntar" -eq 1 ] \
+        && confirmar "  Apagar o histórico de decisões do plugin ($HISTORICO)? [s/N] "; then
+        rm -f "$HISTORICO"
+        ok "Histórico apagado."
+      else
+        ok "Mantive o histórico de decisões em $HISTORICO."
+      fi
+    fi
+  fi
+
+  # 3. Recarregar o OpenCode ---------------------------------------------------
+  etapa "3/3 · Recarregando o OpenCode"
+  recarregar_opencode
+
+  if [ "$falta_passo_manual" -eq 1 ]; then
+    printf '\nQuase lá! Falta só o ajuste manual que aparece acima. Depois rode ./setup.sh desinstalar de novo para apagar os arquivos.\n\n'
+  else
+    printf '\nPronto! O plugin %s saiu do OpenCode.\n' "$NOME"
+    printf 'A pasta %s continua aí: pode apagar quando quiser. Para instalar de novo: ./setup.sh\n\n' "$PASTA"
+  fi
+}
+
+# Mexe na lista "plugins" do arquivo de configuração do OpenCode, sem apagar
+# comentários nem mexer no resto. Guarda uma cópia do arquivo antes de mudar.
+#
+# ACAO=colocar: coloca { "package": "<pasta do plugin>" } na lista.
+#   Respostas: 0 = colocou (escreve o caminho da cópia), 10 = já estava lá,
+#   11 = já está lá vindo de outra pasta, 2 = não deu para mexer com segurança.
+# ACAO=tirar: tira da lista tudo que aponta para esta pasta.
+#   Respostas: 0 = tirou (escreve "copia=<caminho>"), 10 = não estava lá,
+#   2 = não deu para mexer com segurança. Nos dois casos escreve "outra=<nome>"
+#   para cada cópia do plugin que vem de outro lugar (essas ficam como estão).
 codigo_que_edita_a_config() {
   cat <<'JS'
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
 
+const acao = process.env.ACAO === "tirar" ? "tirar" : "colocar";
 const arquivo = process.env.CONFIG;
 const pastaPlugin = process.env.PLUGIN;
 const entrada = '{ "package": ' + JSON.stringify(pastaPlugin) + " }";
@@ -283,40 +607,25 @@ function caminhoReal(p) {
   }
 }
 
-const texto = fs.existsSync(arquivo) ? fs.readFileSync(arquivo, "utf8") : "";
-
-if (texto.trim() === "") {
-  fs.writeFileSync(arquivo, '{\n  "plugins": [\n    ' + entrada + "\n  ]\n}\n");
-  process.exit(0);
-}
-
-let tokens;
-let config;
-try {
-  tokens = lerTokens(texto);
-  config = JSON.parse(semComentarios(texto, tokens));
-} catch {
-  process.exit(2);
-}
-if (!config || typeof config !== "object" || Array.isArray(config)) process.exit(2);
-if (config.plugins !== undefined && !Array.isArray(config.plugins)) process.exit(2);
-
 const meuNome = nomeDoPacote(pastaPlugin);
 const minhaPasta = caminhoReal(pastaPlugin);
-for (const item of config.plugins || []) {
+
+// Diz se um item da lista "plugins" é este plugin: "minha" (esta pasta),
+// "outra" (o mesmo plugin vindo de outro lugar) ou "" (outro plugin qualquer).
+function deQuemE(item) {
   let nome = typeof item === "string" ? item : item && typeof item.package === "string" ? item.package : "";
-  if (!nome) continue;
-  if (meuNome && nome === meuNome) { console.log(nome); process.exit(11); }
+  if (!nome) return { tipo: "", nome };
+  const original = nome;
+  if (meuNome && nome === meuNome) return { tipo: "outra", nome: original };
   if (nome === "~" || nome.startsWith("~/")) nome = path.join(os.homedir(), nome.slice(1));
   else if (nome.startsWith(".")) nome = path.resolve(path.dirname(arquivo), nome);
-  if (!path.isAbsolute(nome)) continue;
-  if (caminhoReal(nome) === minhaPasta) process.exit(10);
-  if (meuNome && nomeDoPacote(nome) === meuNome) { console.log(nome); process.exit(11); }
+  if (!path.isAbsolute(nome)) return { tipo: "", nome: original };
+  if (caminhoReal(nome) === minhaPasta) return { tipo: "minha", nome: original };
+  if (meuNome && nomeDoPacote(nome) === meuNome) return { tipo: "outra", nome: original };
+  return { tipo: "", nome: original };
 }
 
-const recuoDaLinha = (pos) => /^[ \t]*/.exec(texto.slice(texto.lastIndexOf("\n", pos - 1) + 1))[0];
-
-function fechamento(abre) {
+function fechamento(tokens, abre) {
   let nivel = 0;
   for (let k = abre; k < tokens.length; k++) {
     const t = tokens[k].tipo;
@@ -329,71 +638,241 @@ function fechamento(abre) {
   return -1;
 }
 
-// Coloca um item no fim de uma lista ou objeto, seguindo o recuo do arquivo.
-function colocarNoFim(abre, recuoFora, item) {
-  const fecha = fechamento(abre);
-  if (fecha < 0) process.exit(2);
-  const vazio = fecha === abre + 1;
-  const anterior = tokens[fecha - 1];
-  const posFecha = tokens[fecha].ini;
-  const inicioDaLinha = texto.lastIndexOf("\n", posFecha - 1) + 1;
-  const sozinhoNaLinha = texto.slice(inicioDaLinha, posFecha).trim() === "";
-  let recuo = recuoFora + (recuoFora || "  ");
-  if (!vazio && texto.slice(tokens[abre].fim, tokens[abre + 1].ini).includes("\n")) {
-    recuo = recuoDaLinha(tokens[abre + 1].ini);
+// Posição (nos tokens) da chave "plugins" no primeiro nível do arquivo, ou -1.
+function chaveDosPlugins(tokens) {
+  let chave = -1;
+  let nivel = 0;
+  tokens.forEach((t, k) => {
+    if (t.tipo === "{" || t.tipo === "[") nivel++;
+    else if (t.tipo === "}" || t.tipo === "]") nivel--;
+    else if (nivel === 1 && t.tipo === "texto" && t.valor === "plugins" && tokens[k + 1] && tokens[k + 1].tipo === ":") chave = k;
+  });
+  return chave;
+}
+
+function lerConfig(texto) {
+  const tokens = lerTokens(texto);
+  const config = JSON.parse(semComentarios(texto, tokens));
+  if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("não é um objeto");
+  if (config.plugins !== undefined && !Array.isArray(config.plugins)) throw new Error("plugins não é uma lista");
+  return { tokens, config };
+}
+
+function guardarCopiaEEscrever(novo) {
+  const agora = new Date();
+  const dois = (n) => String(n).padStart(2, "0");
+  const carimbo =
+    agora.getFullYear() + dois(agora.getMonth() + 1) + dois(agora.getDate()) + "-" +
+    dois(agora.getHours()) + dois(agora.getMinutes()) + dois(agora.getSeconds());
+  const copia = arquivo + ".copia-" + carimbo;
+  fs.copyFileSync(arquivo, copia);
+  fs.writeFileSync(arquivo, novo);
+  return copia;
+}
+
+const texto = fs.existsSync(arquivo) ? fs.readFileSync(arquivo, "utf8") : "";
+
+function colocar() {
+  if (texto.trim() === "") {
+    fs.writeFileSync(arquivo, '{\n  "plugins": [\n    ' + entrada + "\n  ]\n}\n");
+    process.exit(0);
   }
-  const mudancas = [];
-  if (sozinhoNaLinha) {
-    if (!vazio && anterior.tipo !== ",") mudancas.push([anterior.fim, ","]);
-    mudancas.push([inicioDaLinha, recuo + item(recuo, true) + "\n"]);
-  } else if (vazio) {
-    mudancas.push([posFecha, "\n" + recuo + item(recuo, true) + "\n" + recuoFora]);
+
+  let tokens;
+  let config;
+  try {
+    ({ tokens, config } = lerConfig(texto));
+  } catch {
+    process.exit(2);
+  }
+
+  for (const item of config.plugins || []) {
+    const dono = deQuemE(item);
+    if (dono.tipo === "minha") process.exit(10);
+    if (dono.tipo === "outra") { console.log(dono.nome); process.exit(11); }
+  }
+
+  const recuoDaLinha = (pos) => /^[ \t]*/.exec(texto.slice(texto.lastIndexOf("\n", pos - 1) + 1))[0];
+
+  // Coloca um item no fim de uma lista ou objeto, seguindo o recuo do arquivo.
+  function colocarNoFim(abre, recuoFora, item) {
+    const fecha = fechamento(tokens, abre);
+    if (fecha < 0) process.exit(2);
+    const vazio = fecha === abre + 1;
+    const anterior = tokens[fecha - 1];
+    const posFecha = tokens[fecha].ini;
+    const inicioDaLinha = texto.lastIndexOf("\n", posFecha - 1) + 1;
+    const sozinhoNaLinha = texto.slice(inicioDaLinha, posFecha).trim() === "";
+    let recuo = recuoFora + (recuoFora || "  ");
+    if (!vazio && texto.slice(tokens[abre].fim, tokens[abre + 1].ini).includes("\n")) {
+      recuo = recuoDaLinha(tokens[abre + 1].ini);
+    }
+    const mudancas = [];
+    if (sozinhoNaLinha) {
+      if (!vazio && anterior.tipo !== ",") mudancas.push([anterior.fim, ","]);
+      mudancas.push([inicioDaLinha, recuo + item(recuo, true) + "\n"]);
+    } else if (vazio) {
+      mudancas.push([posFecha, "\n" + recuo + item(recuo, true) + "\n" + recuoFora]);
+    } else {
+      mudancas.push([anterior.fim, (anterior.tipo === "," ? " " : ", ") + item(recuo, false)]);
+    }
+    return mudancas;
+  }
+
+  const chave = chaveDosPlugins(tokens);
+  let mudancas;
+  if (chave >= 0) {
+    if (!tokens[chave + 2] || tokens[chave + 2].tipo !== "[") process.exit(2);
+    mudancas = colocarNoFim(chave + 2, recuoDaLinha(tokens[chave].ini), () => entrada);
   } else {
-    mudancas.push([anterior.fim, (anterior.tipo === "," ? " " : ", ") + item(recuo, false)]);
+    mudancas = colocarNoFim(0, "", (r, emLinhas) =>
+      emLinhas ? '"plugins": [\n' + r + r + entrada + "\n" + r + "]" : '"plugins": [' + entrada + "]");
   }
-  return mudancas;
+
+  // Aplica de trás para frente para as posições não mudarem no meio do caminho.
+  let novo = texto;
+  for (const [pos, pedaco] of mudancas.sort((a, b) => b[0] - a[0])) {
+    novo = novo.slice(0, pos) + pedaco + novo.slice(pos);
+  }
+
+  try {
+    const conferido = JSON.parse(semComentarios(novo, lerTokens(novo)));
+    if (!conferido.plugins.some((p) => p && p.package === pastaPlugin)) process.exit(2);
+  } catch {
+    process.exit(2);
+  }
+
+  console.log(guardarCopiaEEscrever(novo));
 }
 
-let chave = -1;
-let nivel = 0;
-tokens.forEach((t, k) => {
-  if (t.tipo === "{" || t.tipo === "[") nivel++;
-  else if (t.tipo === "}" || t.tipo === "]") nivel--;
-  else if (nivel === 1 && t.tipo === "texto" && t.valor === "plugins" && tokens[k + 1] && tokens[k + 1].tipo === ":") chave = k;
-});
-
-let mudancas;
-if (chave >= 0) {
-  if (!tokens[chave + 2] || tokens[chave + 2].tipo !== "[") process.exit(2);
-  mudancas = colocarNoFim(chave + 2, recuoDaLinha(tokens[chave].ini), () => entrada);
-} else {
-  mudancas = colocarNoFim(0, "", (r, emLinhas) =>
-    emLinhas ? '"plugins": [\n' + r + r + entrada + "\n" + r + "]" : '"plugins": [' + entrada + "]");
+// Itens da lista "plugins" com suas posições nos tokens.
+function itensDaLista(tokens, abre) {
+  const itens = [];
+  let k = abre + 1;
+  while (k < tokens.length && tokens[k].tipo !== "]") {
+    const inicio = k;
+    const t = tokens[k].tipo;
+    const fim = t === "{" || t === "[" ? fechamento(tokens, k) : k;
+    if (fim < 0 || t === "," || t === ":" || t === "}") throw new Error("lista estranha");
+    itens.push({ inicio, fim });
+    k = fim + 1;
+    if (tokens[k] && tokens[k].tipo === ",") k++;
+  }
+  if (k >= tokens.length) throw new Error("lista sem fim");
+  return itens;
 }
 
-// Aplica de trás para frente para as posições não mudarem no meio do caminho.
-let novo = texto;
-for (const [pos, pedaco] of mudancas.sort((a, b) => b[0] - a[0])) {
-  novo = novo.slice(0, pos) + pedaco + novo.slice(pos);
+// Trechos do texto para apagar um item, levando junto a vírgula certa e,
+// se o item estava sozinho na linha, a linha inteira (comentários de outros itens ficam).
+function trechosParaApagar(texto, tokens, item) {
+  const ini = tokens[item.inicio].ini;
+  const fim = tokens[item.fim].fim;
+  const anterior = tokens[item.inicio - 1];
+  const proximo = tokens[item.fim + 1];
+  const inicioDaLinha = texto.lastIndexOf("\n", ini - 1) + 1;
+  const sozinhoAntes = texto.slice(inicioDaLinha, ini).trim() === "";
+  const fimDaLinhaDepois = (pos) => {
+    const n = texto.indexOf("\n", pos);
+    return n === -1 ? texto.length : n;
+  };
+  const restoVazio = (pos) => {
+    const resto = texto.slice(pos, fimDaLinhaDepois(pos)).trim();
+    return resto === "" || resto.startsWith("//");
+  };
+  const linhaInteira = (pos) => [inicioDaLinha, Math.min(texto.length, fimDaLinhaDepois(pos) + 1)];
+
+  if (proximo.tipo === ",") {
+    if (sozinhoAntes && restoVazio(proximo.fim)) return [linhaInteira(proximo.fim)];
+    let ate = proximo.fim;
+    while (ate < texto.length && (texto[ate] === " " || texto[ate] === "\t")) ate++;
+    return [[ini, ate]];
+  }
+  // Último item da lista: leva junto a vírgula que vem antes dele
+  if (anterior.tipo === ",") {
+    if (sozinhoAntes && restoVazio(fim)) return [[anterior.ini, anterior.fim], linhaInteira(fim)];
+    return [[anterior.ini, fim]];
+  }
+  // Único item da lista
+  if (sozinhoAntes && restoVazio(fim)) return [linhaInteira(fim)];
+  return [[ini, fim]];
 }
 
-try {
-  const conferido = JSON.parse(semComentarios(novo, lerTokens(novo)));
-  if (!conferido.plugins.some((p) => p && p.package === pastaPlugin)) process.exit(2);
-} catch {
-  process.exit(2);
+function tirar() {
+  if (texto.trim() === "") process.exit(10);
+
+  let tokens;
+  let config;
+  try {
+    ({ tokens, config } = lerConfig(texto));
+  } catch {
+    process.exit(2);
+  }
+
+  const lista = config.plugins || [];
+  const outras = lista.map(deQuemE).filter((d) => d.tipo === "outra").map((d) => d.nome);
+  const quantasMinhas = lista.map(deQuemE).filter((d) => d.tipo === "minha").length;
+  const avisarOutras = () => outras.forEach((nome) => console.log("outra=" + nome));
+  if (quantasMinhas === 0) {
+    avisarOutras();
+    process.exit(10);
+  }
+
+  // Tira um item por vez (a mais de uma entrada apontando para esta pasta também sai)
+  let novo = texto;
+  try {
+    for (let vez = 0; vez < quantasMinhas; vez++) {
+      tokens = lerTokens(novo);
+      const chave = chaveDosPlugins(tokens);
+      if (chave < 0 || !tokens[chave + 2] || tokens[chave + 2].tipo !== "[") throw new Error("sem lista");
+      const itens = itensDaLista(tokens, chave + 2);
+      const meu = itens.find((it) => {
+        const valor = JSON.parse(semComentarios(novo, tokens.slice(it.inicio, it.fim + 1)));
+        return deQuemE(valor).tipo === "minha";
+      });
+      if (!meu) throw new Error("item sumiu");
+      // Aplica de trás para frente para as posições não mudarem no meio do caminho.
+      for (const [de, ate] of trechosParaApagar(novo, tokens, meu).sort((a, b) => b[0] - a[0])) {
+        novo = novo.slice(0, de) + novo.slice(ate);
+      }
+    }
+
+    // Confere: só as entradas desta pasta saíram e o resto continua igual
+    const conferido = lerConfig(novo).config;
+    const depois = conferido.plugins || [];
+    if (depois.length !== lista.length - quantasMinhas) throw new Error("contagem errada");
+    if (depois.some((p) => deQuemE(p).tipo === "minha")) throw new Error("ainda está lá");
+    const resto = lista.filter((p) => deQuemE(p).tipo !== "minha");
+    if (JSON.stringify(resto) !== JSON.stringify(depois)) throw new Error("mexeu em outro plugin");
+    const { plugins: _a, ...outrasChavesAntes } = config;
+    const { plugins: _b, ...outrasChavesDepois } = conferido;
+    if (JSON.stringify(outrasChavesAntes) !== JSON.stringify(outrasChavesDepois)) throw new Error("mexeu em outra coisa");
+  } catch {
+    avisarOutras();
+    process.exit(2);
+  }
+
+  console.log("copia=" + guardarCopiaEEscrever(novo));
+  avisarOutras();
 }
 
-const agora = new Date();
-const dois = (n) => String(n).padStart(2, "0");
-const carimbo =
-  agora.getFullYear() + dois(agora.getMonth() + 1) + dois(agora.getDate()) + "-" +
-  dois(agora.getHours()) + dois(agora.getMinutes()) + dois(agora.getSeconds());
-const copia = arquivo + ".copia-" + carimbo;
-fs.copyFileSync(arquivo, copia);
-fs.writeFileSync(arquivo, novo);
-console.log(copia);
+if (acao === "tirar") tirar();
+else colocar();
 JS
+}
+
+principal() {
+  local modo="${1:-instalar}"
+  case "$(printf '%s' "$modo" | tr '[:upper:]' '[:lower:]')" in
+    instalar | install | atualizar | update) instalar ;;
+    chave | trocar-chave | key) shift; trocar_chave "${1:-}" ;;
+    desinstalar | uninstall | remover | remove) desinstalar ;;
+    ajuda | help | -h | --help) mostrar_ajuda ;;
+    *)
+      printf 'Não conheço a opção "%s".\n\n' "$modo" >&2
+      mostrar_ajuda >&2
+      exit 1
+      ;;
+  esac
 }
 
 principal "$@"
