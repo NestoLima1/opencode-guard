@@ -7,7 +7,7 @@ export type GuardMode = "strict" | "balanced" | "permissive";
 
 /**
  * Backend used to evaluate permissions. Both answer the same 3 typed questions with calibrated signals:
- * - `ollama`: Cloudflare Clef via Ollama Cloud System One API (`/v1/systemone`).
+ * - `ollama`: a decision model (default `clef:27b`) via Ollama Cloud System One API (`/v1/systemone`).
  * - `openrouter`: a decision model (default `cloudflare/clef`) via OpenRouter's Decisions API (`/api/v1/decisions`).
  */
 export type ClefProvider = "ollama" | "openrouter";

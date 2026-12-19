@@ -2,7 +2,7 @@
 
 Este arquivo instrui **agentes de IA** (OpenCode, Claude Code, Codex, etc.) a instalar e configurar o plugin **`opencode-clef-guard`** na máquina do usuário que clonou este repositório.
 
-O `opencode-clef-guard` é um plugin de **Auto Mode** para o **OpenCode v2 (`>= 2.4.0`)** que avalia pedidos de permissão (`ask`) usando o modelo **Clef (`clef:27b`)** da Cloudflare via **Ollama Cloud** (`https://ollama.com/v1/systemone`) — ou, se o usuário preferir, a **Decisions API do OpenRouter** (`https://openrouter.ai/api/v1/decisions`) com o modelo de decisão `cloudflare/clef`.
+O `opencode-clef-guard` é um plugin de **Auto Mode** para o **OpenCode v2 (`>= 2.4.0`)**. Ele avalia pedidos de permissão (`ask`) com modelos de decisão compatíveis com o System One do Ollama Cloud ou com a Decisions API do OpenRouter.
 
 ---
 
@@ -42,12 +42,12 @@ Confirme que `dist/index.js` foi gerado e que todos os testes unitários passara
 
 ### 3. Escolher o provedor e configurar a chave da API (`.env`)
 
-Pergunte ao usuário qual provedor ele quer usar como juiz:
+Confira qual provedor e modelo de decisão o usuário quer usar.
 
 | Provedor | Opção `"provider"` | Chave | Onde gerar |
 | --- | --- | --- | --- |
-| Ollama Cloud + Clef *(padrão, recomendado)* | `"ollama"` (ou omitir) | `OLLAMA_API_KEY` | <https://ollama.com/settings/keys> |
-| OpenRouter (Decisions API, `cloudflare/clef`) | `"openrouter"` | `OPENROUTER_API_KEY` | <https://openrouter.ai/settings/keys> |
+| Ollama Cloud (System One, padrão `clef:27b`) | `"ollama"` (ou omitir) | `OLLAMA_API_KEY` | <https://ollama.com/settings/keys> |
+| OpenRouter (Decisions API, padrão `cloudflare/clef`) | `"openrouter"` | `OPENROUTER_API_KEY` | <https://openrouter.ai/settings/keys> |
 
 O plugin procura a chave automaticamente nesta ordem:
 1. `.env` na raiz deste repositório (recomendado)
@@ -69,7 +69,7 @@ Procedimento:
    # ou, para o OpenRouter:
    OPENROUTER_API_KEY=sua_chave_aqui
    ```
-   > **Nota sobre o modelo:** chamando `https://ollama.com/v1/systemone` diretamente (padrão), use `"model": "clef:27b"`. O alias `"clef:cloud"` só é usado se o endpoint apontar para um daemon local do Ollama. Com `"provider": "openrouter"`, use um **modelo de decisão** do OpenRouter (padrão `"cloudflare/clef"`, ou `"cloudflare/clef-flash"`); modelos de chat como `openai/gpt-4o-mini` não funcionam na Decisions API.
+   > Use um ID compatível com a API de decisão do provedor. No OpenRouter, a opção 4 de `./setup.sh modelo` consulta o catálogo público sem enviar a chave. O plugin precisa das respostas `choice` com probabilidades e confiança, `score` e `noul`. Se faltar algum desses sinais, a ação continua em `ask`. No Ollama, o alias `clef:cloud` exige um daemon local.
 
 ### 4. Registrar o plugin no OpenCode (`~/.config/opencode/opencode.jsonc`)
 
@@ -90,11 +90,11 @@ Procedimento:
 }
 ```
 
-   Se o usuário escolheu o OpenRouter, use `"provider": "openrouter"` e um modelo de decisão em `"model"` (ex.: `"cloudflare/clef"`).
+   Em `options`, use o `provider` e o `model` escolhidos. Por exemplo, para o OpenRouter, use `"provider": "openrouter"` e `"model": "liquid/d1.3"`.
 
 3. **Atenção às regras `"permissions"`**:
    - O `clef-guard` **só avalia ações que caem em `"ask"`**. Ele respeita estritamente o que já está configurado como `"allow"` ou `"deny"`.
-   - Se o usuário ainda não tiver regras de permissão (ou quiser o comportamento recomendado de Auto Mode), **pergunte** se ele quer adicionar um bloco base em `"permissions"` deixando ferramentas de leitura (`read`, `glob`, `grep`, `webfetch`, `websearch`, `ls *`, `git status *`, etc.) em `"allow"` e `"edit"` / `"shell"` em `"ask"` para serem filtradas pelo Clef.
+   - Se o usuário ainda não tiver regras de permissão (ou quiser o comportamento recomendado de Auto Mode), **pergunte** se ele quer adicionar um bloco base em `"permissions"` deixando ferramentas de leitura (`read`, `glob`, `grep`, `webfetch`, `websearch`, `ls *`, `git status *`, etc.) em `"allow"` e `"edit"` / `"shell"` em `"ask"` para serem avaliadas pelo modelo escolhido.
 
 ### 5. Recarregar o OpenCode e validar
 
@@ -131,7 +131,7 @@ O `setup.sh` também permite gerenciar a instalação pelo terminal.
 
 ## Trocar o modelo, trocar a chave ou desinstalar (pedido do usuário)
 
-- **Trocar o modelo** — use `./setup.sh modelo <ID>` com `clef:27b` (Ollama Cloud), `cloudflare/clef` ou `cloudflare/clef-flash` (OpenRouter). O script salva a seleção nas opções do plugin e tenta recarregar o OpenCode. Na primeira instalação, use `./setup.sh instalar <ID>`. Se faltar a chave, peça ao usuário para executar o comando no próprio terminal.
+- **Trocar o modelo** — use `./setup.sh modelo <provedor> <ID>`, por exemplo `./setup.sh modelo openrouter liquid/d1.3` ou `./setup.sh modelo ollama clef:27b`. O script salva a escolha nas opções do plugin e tenta recarregar o OpenCode. Na primeira instalação, use `./setup.sh instalar <provedor> <ID>`. Se faltar a chave, peça ao usuário para executar o comando no próprio terminal.
 - **Trocar a chave:** peça para o **usuário** rodar `./setup.sh chave` no terminal dele (a chave é digitada sem aparecer na tela). Não peça para ele colar a chave no chat. Se o usuário fizer questão de que você rode, use `OLLAMA_API_KEY=nova_chave ./setup.sh chave` ou `OPENROUTER_API_KEY=nova_chave ./setup.sh chave openrouter`, sem imprimir nem registrar a chave.
 - **Desinstalar:** rode `./setup.sh desinstalar`. Sem terminal interativo, ele tira o plugin do OpenCode e apaga `node_modules`/`dist`, mas **mantém** o `.env` com as chaves e o histórico de decisões. Pergunte ao usuário antes de apagar esses arquivos.
 
