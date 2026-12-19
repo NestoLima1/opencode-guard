@@ -6,9 +6,9 @@ import { fileURLToPath } from "node:url";
 export type GuardMode = "strict" | "balanced" | "permissive";
 
 /**
- * Backend used to evaluate permissions:
- * - `ollama`: Cloudflare Clef via Ollama Cloud System One API (`/v1/systemone`), native calibrated signals.
- * - `openrouter`: any chat model on OpenRouter (`/api/v1/chat/completions`) answering the same 3 signals as JSON.
+ * Backend used to evaluate permissions. Both answer the same 3 typed questions with calibrated signals:
+ * - `ollama`: Cloudflare Clef via Ollama Cloud System One API (`/v1/systemone`).
+ * - `openrouter`: a decision model (default `cloudflare/clef`) via OpenRouter's Decisions API (`/api/v1/decisions`).
  */
 export type ClefProvider = "ollama" | "openrouter";
 
@@ -49,8 +49,10 @@ export interface ClefGuardConfig {
   extraAskPatterns: readonly string[];
   /** Optional OpenRouter app attribution (`HTTP-Referer`). Not sent unless configured. */
   openrouterSiteUrl?: string;
-  /** Optional OpenRouter app attribution (`X-Title`). Not sent unless configured. */
+  /** Optional OpenRouter app attribution (`X-OpenRouter-Title`). Not sent unless configured. */
   openrouterAppName?: string;
+  /** Optional OpenRouter provider routing preferences sent as `provider` (e.g. `{ "zdr": true }`). */
+  openrouterProvider?: Readonly<Record<string, unknown>>;
   /** Settings to restore per provider when switching live with `/clef provider <id>`. */
   providerProfiles: Record<ClefProvider, ProviderSettings>;
 }
@@ -93,8 +95,8 @@ export const DEFAULT_MODEL = "clef:27b";
 export const DEFAULT_API_KEY_ENV = "OLLAMA_API_KEY";
 export const DEFAULT_PROVIDER: ClefProvider = "ollama";
 
-export const OPENROUTER_DEFAULT_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
-export const OPENROUTER_DEFAULT_MODEL = "openai/gpt-4o-mini";
+export const OPENROUTER_DEFAULT_ENDPOINT = "https://openrouter.ai/api/v1/decisions";
+export const OPENROUTER_DEFAULT_MODEL = "cloudflare/clef";
 export const OPENROUTER_DEFAULT_API_KEY_ENV = "OPENROUTER_API_KEY";
 
 export const PROVIDER_DEFAULTS: Record<ClefProvider, ProviderSettings> = {
@@ -140,6 +142,11 @@ export function expandHomePath(filePath: string): string {
     return path.join(os.homedir(), filePath.slice(2));
   }
   return filePath;
+}
+
+function asPlainObject(value: unknown): Readonly<Record<string, unknown>> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  return Object.keys(value).length > 0 ? (value as Record<string, unknown>) : undefined;
 }
 
 function asStringArray(value: unknown): readonly string[] | undefined {
@@ -251,6 +258,7 @@ export function resolveConfig(
     extraAskPatterns: asStringArray(rawOptions.extraAskPatterns) ?? [],
     openrouterSiteUrl: nonEmptyString(rawOptions.openrouterSiteUrl),
     openrouterAppName: nonEmptyString(rawOptions.openrouterAppName),
+    openrouterProvider: asPlainObject(rawOptions.openrouterProvider),
     providerProfiles,
   };
 }

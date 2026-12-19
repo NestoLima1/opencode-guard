@@ -1,6 +1,6 @@
 # opencode-clef-guard
 
-Plugin para **OpenCode v2** (`@opencode/plugin@^2.4.0`) que implementa um **Auto Mode** de avaliação de permissões (inspirado no Claude Code) usando o modelo de decisão **Clef (`clef:27b`)** da Cloudflare no **Ollama Cloud** (`POST https://ollama.com/v1/systemone`) — ou, alternativamente, **qualquer modelo de chat do [OpenRouter](https://openrouter.ai)** (`POST https://openrouter.ai/api/v1/chat/completions`) como juiz.
+Plugin para **OpenCode v2** (`@opencode/plugin@^2.4.0`) que implementa um **Auto Mode** de avaliação de permissões (inspirado no Claude Code) usando o modelo de decisão **Clef (`clef:27b`)** da Cloudflare no **Ollama Cloud** (`POST https://ollama.com/v1/systemone`) — ou, alternativamente, a **[Decisions API](https://openrouter.ai/docs/guides/features/decisions) do [OpenRouter](https://openrouter.ai)** (`POST https://openrouter.ai/api/v1/decisions`) com um modelo de decisão como o `cloudflare/clef`.
 
 Em vez de aprovar apenas comandos *read-only* ou liberar tudo indiscriminadamente, o `opencode-clef-guard` avalia cada ação em tempo real em uma única passagem (*single forward pass*) para aprovar automaticamente fluxos normais de desenvolvimento/Docker local, pedir confirmação humana apenas quando há impacto externo/irreversível/sensível, e bloquear ações claramente perigosas.
 
@@ -14,7 +14,7 @@ Em vez de aprovar apenas comandos *read-only* ou liberar tudo indiscriminadament
    - **Prefilter determinístico local** (latência zero): bloqueia imediatamente padrões catastróficos (`rm -rf /`, `curl | bash`, `mkfs`, `dd of=/dev/...`, fork bombs) — inclusive em pipelines fatiados via `rawCommand` — e força `ask` para caminhos/comandos sensíveis (`~/.ssh`, `.env`, `sudo`, `git push --force`, `git reset --hard`).
    - **Fronteira de workspace**: edições fora do diretório do projeto nunca são auto-aprovadas.
    - **Cache curto de sessão (TTL)**: reutiliza aprovações (`allow`) idênticas recentes na mesma sessão e workspace.
-   - **Avaliação estruturada via Clef (`/v1/systemone`) ou OpenRouter**: consulta 3 sinais ortogonais em uma única chamada:
+   - **Avaliação estruturada via Clef (`/v1/systemone`) ou OpenRouter Decisions API (`/api/v1/decisions`)**: consulta 3 sinais ortogonais em uma única chamada:
      - `decision` (`choice`: `allow` | `ask` | `deny` com probabilidades e confiança)
      - `risk_level` (`score` de `0` a `4`)
      - `boundary_or_secret_risk` (`noul` de `0` a `1`)
@@ -28,16 +28,17 @@ Em vez de aprovar apenas comandos *read-only* ou liberar tudo indiscriminadament
 | Provedor | Endpoint padrão | Modelo padrão | Chave | Como avalia |
 | --- | --- | --- | --- | --- |
 | `ollama` *(padrão)* | `https://ollama.com/v1/systemone` | `clef:27b` | `OLLAMA_API_KEY` | System One API nativa: o Clef devolve probabilidades/score calibrados em um único *forward pass*. |
-| `openrouter` | `https://openrouter.ai/api/v1/chat/completions` | `openai/gpt-4o-mini` | `OPENROUTER_API_KEY` | Qualquer modelo de chat do OpenRouter responde as **mesmas 3 perguntas** em JSON (via `response_format: json_schema` estrito), que é normalizado para o formato System One e passa pela mesma política de 3 níveis. |
+| `openrouter` | `https://openrouter.ai/api/v1/decisions` | `cloudflare/clef` | `OPENROUTER_API_KEY` | [Decisions API](https://openrouter.ai/docs/guides/features/decisions) nativa do OpenRouter: mesmo corpo (`model` + `state` + `questions`) e mesmas respostas tipadas do System One, servidas por um modelo de decisão. |
 
 Detalhes do provedor `openrouter`:
 
-- **Mesma política, mesmo fail-safe**: prefilter, fronteira de workspace, cache e limiares do modo continuam valendo. Resposta sem JSON válido, sinal faltando, `choice` inválida, erro HTTP/timeout → `ask`.
-- **Parser tolerante**: aceita JSON puro, dentro de blocos ```` ```json ````, conteúdo em partes, números como string e porcentagens (`85` → `0.85`). Probabilidades são renormalizadas para somar 1; `risk_score`/`secret_risk` fora da faixa são travados no **máximo** (empurra para `ask`/`deny`, nunca para `allow`).
-- **Anti prompt-injection**: a ação avaliada vai delimitada em `<action_under_review>` e é tratada como dado não confiável; tags forjadas dentro do comando são neutralizadas.
-- **Justificativa do juiz**: o campo `reason` do modelo aparece no `/clef log` (`judge="..."`) e no audit log (`rationale`), mas **nunca** é repassado à IA do OpenCode.
-- **Calibração**: as probabilidades vêm do próprio modelo de chat (não são calibradas como as do Clef). Rode `OPENCODE_CLEF_PROVIDER=openrouter npm run smoke` com o modelo escolhido e, se preciso, ajuste `mode`/`thresholds`.
-- **Atribuição opcional**: os headers `HTTP-Referer`/`X-Title` do OpenRouter só são enviados se você configurar `openrouterSiteUrl`/`openrouterAppName`.
+- **Modelo de decisão, não modelo de chat**: nada de prompt, `chat/completions` ou parsing de JSON gerado. O plugin envia o `state` e as **mesmas 3 perguntas tipadas** (`choice`, `score`, `noul`) e o modelo responde com probabilidades em um único *forward pass*.
+- **Modelos**: o padrão `cloudflare/clef` é o mesmo Clef da Cloudflare usado no Ollama Cloud, então os limiares dos presets devem valer como estão (confirme com `OPENCODE_CLEF_PROVIDER=openrouter npm run smoke`). Também dá pra usar `cloudflare/clef-flash` (mais rápido/barato) ou qualquer outro modelo de decisão — liste com `GET https://openrouter.ai/api/v1/models?output_modalities=decisions`. Modelos de chat (ex.: `openai/gpt-4o-mini`) **não** funcionam nessa API e caem em `ask`.
+- **Endpoint `systemone`**: o endpoint compatível com TypeSafe (`https://openrouter.ai/api/v1/systemone`) aceita o mesmo corpo; basta apontar `endpoint` para ele se preferir.
+- **Mesma política, mesmo fail-safe**: prefilter, fronteira de workspace, cache e limiares do modo continuam valendo. Pergunta recusada (`type: "refusal"`), resposta `choice` sem `probabilities`/`confidence`, sinal faltando, erro HTTP (`400`/`404` = modelo que não é de decisão, `401` = chave inválida, `402` = sem créditos) ou timeout → `ask`.
+- **Roteamento/privacidade opcional**: `openrouterProvider` é repassado como o objeto `provider` da requisição (ex.: `{ "zdr": true }` para só usar endpoints *Zero Data Retention*, ou `{ "data_collection": "deny" }`).
+- **Atribuição opcional**: os headers `HTTP-Referer`/`X-OpenRouter-Title` do OpenRouter só são enviados se você configurar `openrouterSiteUrl`/`openrouterAppName`.
+- **Custo**: o `usage.cost` devolvido pelo OpenRouter aparece no resumo do `npm run smoke`.
 
 ## Modos (`strict` | `balanced` | `permissive`)
 
@@ -103,8 +104,9 @@ Para usar o **OpenRouter** como juiz:
       "package": "/caminho/para/opencode-clef-guard",
       "options": {
         "provider": "openrouter",
-        "model": "openai/gpt-4o-mini", // qualquer slug de modelo do OpenRouter
+        "model": "cloudflare/clef", // qualquer modelo de decisão do OpenRouter (ex.: "cloudflare/clef-flash")
         "mode": "balanced"
+        // "openrouterProvider": { "zdr": true } // opcional: roteamento/privacidade do OpenRouter
       }
     }
   ]
@@ -124,11 +126,12 @@ opencode reload
 | `enabled` | `true` | Ativa/desativa o plugin (`OPENCODE_CLEF_ENABLED`) |
 | `mode` | `"balanced"` | Preset de rigor: `"strict"`, `"balanced"` ou `"permissive"` (`OPENCODE_CLEF_MODE`) |
 | `provider` | `"ollama"` | Backend de avaliação: `"ollama"` (Clef via System One) ou `"openrouter"` (`OPENCODE_CLEF_PROVIDER`) |
-| `model` | *(do provedor)* | `ollama`: `"clef:27b"` direto em `ollama.com`, ou `"clef:cloud"` via daemon local. `openrouter`: qualquer slug, padrão `"openai/gpt-4o-mini"` (`OPENCODE_CLEF_MODEL`) |
-| `endpoint` | *(do provedor)* | `ollama`: `"https://ollama.com/v1/systemone"`. `openrouter`: `"https://openrouter.ai/api/v1/chat/completions"` (`OPENCODE_CLEF_ENDPOINT`) |
+| `model` | *(do provedor)* | `ollama`: `"clef:27b"` direto em `ollama.com`, ou `"clef:cloud"` via daemon local. `openrouter`: um modelo de decisão, padrão `"cloudflare/clef"` (`OPENCODE_CLEF_MODEL`) |
+| `endpoint` | *(do provedor)* | `ollama`: `"https://ollama.com/v1/systemone"`. `openrouter`: `"https://openrouter.ai/api/v1/decisions"` (ou `.../api/v1/systemone`) (`OPENCODE_CLEF_ENDPOINT`) |
 | `apiKeyEnv` | *(do provedor)* | Variável com a chave: `"OLLAMA_API_KEY"` ou `"OPENROUTER_API_KEY"` (`OPENCODE_CLEF_API_KEY` sobrescreve qualquer uma) |
 | `openrouterSiteUrl` | — | Opcional: enviado como `HTTP-Referer` (atribuição no OpenRouter) |
-| `openrouterAppName` | — | Opcional: enviado como `X-Title` (atribuição no OpenRouter) |
+| `openrouterAppName` | — | Opcional: enviado como `X-OpenRouter-Title` (atribuição no OpenRouter) |
+| `openrouterProvider` | — | Opcional: objeto de roteamento do OpenRouter enviado como `provider` (ex.: `{ "zdr": true }` ou `{ "data_collection": "deny" }`) |
 | `envFile` | `./.env` (automático) | Caminho opcional de arquivo `.env` |
 | `timeoutMs` | `8000` | Timeout por avaliação em ms (em caso de timeout, cai em `ask`) |
 | `actions` | `["*"]` | Ações avaliadas (ex: `["shell", "edit"]` ou `["*"]`) |
@@ -149,8 +152,8 @@ Dentro de qualquer sessão do OpenCode:
 - `/clef on` / `/clef off` — liga ou pausa o auto-guard sem reiniciar
 - `/clef strict` | `/clef balanced` *(ou `/clef balance`)* | `/clef permissive` — troca o modo ao vivo (também aceita `/clef mode <modo>`)
 - `/clef explain on` / `/clef explain off` — ativa ou desativa a instrução de explicação de comandos
-- `/clef provider <ollama|openrouter> [modelo]` — troca o provedor ao vivo (ex.: `/clef provider openrouter anthropic/claude-haiku`); restaura modelo/endpoint/chave de cada provedor ao alternar
-- `/clef model <id>` — troca o modelo ao vivo (ex.: `clef:27b`, `clef:cloud`, ou um slug do OpenRouter)
+- `/clef provider <ollama|openrouter> [modelo]` — troca o provedor ao vivo (ex.: `/clef provider openrouter cloudflare/clef-flash`); restaura modelo/endpoint/chave de cada provedor ao alternar
+- `/clef model <id>` — troca o modelo ao vivo (ex.: `clef:27b`, `clef:cloud`, ou um modelo de decisão do OpenRouter como `cloudflare/clef`)
 - `/clef cache clear` — limpa o cache de aprovações da sessão
 - `/clef log [N]` — exibe as últimas decisões registradas na sessão (incluindo `why="..."` quando presente)
 
@@ -162,12 +165,12 @@ Dentro de qualquer sessão do OpenCode:
 | `src/config.ts` | Resolução de opções, presets (`strict`/`balanced`/`permissive`) e leitura segura de `.env` |
 | `src/prefilter.ts` | Guardrails determinísticos locais e verificação de fronteira do workspace |
 | `src/clef-client.ts` | `queryClef` (despacha por provedor), cliente HTTP para `POST /v1/systemone` e montagem do estado com redação/truncamento seguro |
-| `src/openrouter-client.ts` | Cliente OpenRouter (`/api/v1/chat/completions`): prompt do juiz, JSON schema estrito, parser tolerante e normalização para o formato System One |
+| `src/openrouter-client.ts` | Cliente da Decisions API do OpenRouter (`POST /api/v1/decisions`): mesmo corpo/respostas do System One, tratamento de recusas, respostas sem probabilidades e erros HTTP |
 | `src/questions.ts` | As 3 perguntas estruturadas (`decision`, `risk_level`, `boundary_or_secret_risk`) compartilhadas pelos provedores |
 | `src/policy.ts` | Motor puro de decisão em 3 níveis (`allow` / `ask` / `deny`) |
 | `src/audit.ts` | Redação de segredos (`redactSecrets`), log JSONL e estatísticas de sessão |
 | `src/cache.ts` | Cache TTL em memória apenas para decisões `allow` na mesma sessão/workspace |
-| `src/smoke.ts` | Suíte de calibração ao vivo (Clef ou modelo do OpenRouter) com cenários reais de `allow`, `ask` e `deny` |
+| `src/smoke.ts` | Suíte de calibração ao vivo (Ollama Cloud ou OpenRouter Decisions) com cenários reais de `allow`, `ask` e `deny` |
 
 ## Desenvolvimento e testes
 
@@ -176,7 +179,7 @@ npm run typecheck   # tsc --noEmit
 npm run build       # compila src/ -> dist/
 npm test            # compila e executa os testes unitários/integração (node:test)
 npm run smoke       # calibração ao vivo contra Ollama Cloud (usa .env)
-OPENCODE_CLEF_PROVIDER=openrouter OPENCODE_CLEF_MODEL=openai/gpt-4o-mini npm run smoke  # calibração ao vivo via OpenRouter
+OPENCODE_CLEF_PROVIDER=openrouter npm run smoke  # calibração ao vivo via OpenRouter Decisions API (cloudflare/clef)
 ```
 
 ## Segurança e privacidade

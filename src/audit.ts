@@ -14,8 +14,6 @@ export interface AuditEntry {
   readonly reason: string;
   readonly model?: string;
   readonly provider?: string;
-  /** Free-text justification returned by chat-model backends (e.g. OpenRouter). */
-  readonly rationale?: string;
   readonly latencyMs: number;
   readonly metrics?: {
     readonly choice: string;
@@ -89,7 +87,6 @@ export class AuditLogger {
       resources: entry.resources.map((r) => redactSecrets(r)),
       explanation: entry.explanation ? redactSecrets(entry.explanation) : undefined,
       reason: redactSecrets(entry.reason),
-      rationale: entry.rationale ? redactSecrets(entry.rationale) : undefined,
     };
 
     this.total += 1;
