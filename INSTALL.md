@@ -73,8 +73,8 @@ Procedimento:
 
 ### 4. Registrar o plugin no OpenCode (`~/.config/opencode/opencode.jsonc`)
 
-1. Verifique se `~/.config/opencode/opencode.jsonc` existe e leia seu conteúdo.
-2. Adicione a entrada abaixo dentro do array `"plugins"` (criando `"plugins": [...]` se ainda não existir), substituindo `<CAMINHO_ABSOLUTO_DO_REPO>` pela saída de `pwd` do Passo 1:
+1. Procure o plugin em `~/.config/opencode/opencode.jsonc` e `~/.config/opencode/opencode.json`. Se já houver um registro pelo nome do pacote ou por outra pasta, evite duplicá-lo. O comando `./setup.sh install` mostra o registro anterior e a pasta atual. O usuário pode confirmar a substituição com `s` no terminal ou pressionar Enter para cancelar. A troca preserva as opções e cria um backup. A pasta anterior e seu `.env` ficam intactos.
+2. Se ainda não houver registro, adicione a entrada abaixo dentro do array `"plugins"` (criando `"plugins": [...]` se ainda não existir), substituindo `<CAMINHO_ABSOLUTO_DO_REPO>` pela saída de `pwd` do Passo 1:
 
 ```jsonc
 {

@@ -72,6 +72,10 @@ Também dá para digitar o ID no menu principal. O formato `organização/modelo
 
 Para trocar depois, rode `./setup.sh modelo`. O script procura a pasta do plugin em `opencode.jsonc` e `opencode.json`. Se não encontrar um registro, oferece a instalação após a escolha do modelo. Confirme com `s` para instalar ou use Enter para cancelar.
 
+**Já instalou por outra pasta ou pelo nome do pacote?** Tanto `./setup.sh install` quanto `./setup.sh modelo` mostram o registro anterior e a pasta atual. Se houver mais de um registro anterior, escolha qual quer substituir pelo número. Confirme com `s` para instalar a cópia atual e substituir apenas o registro escolhido. Pressione Enter ou digite `n` para cancelar sem alterar nada. Sem terminal, o script mantém a instalação anterior.
+
+Ao confirmar, escolha o novo modelo ou pressione Enter para manter o anterior. O script salva um backup `.copia-*` ao lado do arquivo de configuração antes da troca. Ele preserva as demais opções e deixa a pasta antiga e seu `.env` intactos. Se a chave só existia nessa pasta, o script pode pedi-la de novo.
+
 A escolha fica salva em `options.provider` e `options.model` do plugin. O modelo principal do OpenCode, os outros plugins e os comentários do JSONC ficam intactos. Confira a escolha com `/clef status` no OpenCode.
 
 | Comando | O que faz |

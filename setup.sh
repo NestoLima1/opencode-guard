@@ -13,6 +13,7 @@
 #   ./setup.sh ajuda              mostra como usar
 #
 # Instalar:
+#   Se o OpenCode já usa outra instalação, confirme se quer trocar o registro.
 #   Escolha o modelo de decisão ou aperte Enter para manter o padrão ou a escolha anterior.
 #   1. Confere se o computador tem o Node.js 22 (ou mais novo).
 #   2. Instala e prepara o plugin.
@@ -189,6 +190,10 @@ Modelos de decisão
   OpenRouter   organização/modelo (opção 4 para consultar o catálogo)
   Ollama       nome:tag ou ollama ID (compatível com System One)
   Enter mantém a escolha atual. Na primeira instalação o padrão é clef:27b.
+
+Instalação anterior
+  Se o OpenCode usa outra cópia, confirme com s para usar esta pasta.
+  Enter cancela a substituição. A pasta antiga e as chaves dela ficam intactas.
 
 Exemplos sem terminal interativo
   OPENROUTER_API_KEY=sua_chave ./setup.sh instalar cloudflare/clef
@@ -393,32 +398,69 @@ escolher_modelo() {
   done
 }
 
+# Preenche config e registro. Dá preferência à pasta atual em qualquer arquivo.
+# Se houver mais de uma instalação anterior, pergunta qual substituir.
+localizar_registro() {
+  local candidato consulta linha i origem escolha indice=0
+  local -a arquivos=() registros=()
+  for candidato in "$PASTA_OPENCODE/opencode.jsonc" "$PASTA_OPENCODE/opencode.json"; do
+    [ -f "$candidato" ] || continue
+    config="${config:-$candidato}"
+    consulta="$(ACAO=consultar CONFIG="$candidato" PLUGIN="$PASTA" node -e "$(codigo_que_edita_a_config)" 2>/dev/null)" \
+      || falha "Não consegui ler $candidato. Confira o arquivo antes de tentar de novo."
+    while IFS= read -r linha; do
+      case "$linha" in
+        minha\|*) config="$candidato"; registro="$linha"; return 0 ;;
+        outra\|*) arquivos+=("$candidato"); registros+=("$linha") ;;
+      esac
+    done <<<"$consulta"
+  done
+  config="${config:-$PASTA_OPENCODE/opencode.jsonc}"
+  if [ "${#registros[@]}" -eq 0 ]; then return 0; fi
+  if [ "${#registros[@]}" -gt 1 ]; then
+    aviso "Encontrei várias instalações do $NOME. Os demais registros serão mantidos."
+    for i in "${!registros[@]}"; do
+      IFS='|' read -r _ _ _ _ _ origem <<<"${registros[i]}"
+      printf '  %d) %s em %s\n' "$((i + 1))" "$origem" "${arquivos[i]}"
+    done
+    tem_terminal || falha "Rode o comando em um terminal para escolher o registro. Nada mudou."
+    while :; do
+      printf '  Qual registro quer substituir? (Enter cancela) '
+      read -r escolha </dev/tty || escolha=""
+      if [ -z "$escolha" ]; then ok "Nada mudou."; exit 0; fi
+      if [[ "$escolha" =~ ^[1-9][0-9]{0,5}$ ]] && [ "$escolha" -le "${#registros[@]}" ]; then
+        indice=$((escolha - 1))
+        break
+      fi
+      aviso "Escolha um número da lista."
+    done
+  fi
+  config="${arquivos[indice]}"
+  registro="${registros[indice]}"
+}
+
 configurar() {
-  local pedido="$1" config="" candidato outra=""
+  local pedido="$1" config="" registro=""
   local saida="" codigo=0 falta_passo_manual=0 provedor_atual modelo_atual personalizado
+  local tipo revisao origem manter_modelo=0
   local PROVEDOR MODELO
   [ "$#" -le 3 ] || falha "Informe o provedor e o ID do modelo. Veja ./setup.sh ajuda."
   command -v node >/dev/null 2>&1 || falha "Instale o Node.js 22 ou mais novo (https://nodejs.org) e rode de novo."
   etapa "Modelo de decisão do $NOME"
-  # Um JSONC sem este plugin não deve esconder o registro que já existe no JSON.
-  for candidato in "$PASTA_OPENCODE/opencode.jsonc" "$PASTA_OPENCODE/opencode.json"; do
-    [ -f "$candidato" ] || continue
-    config="${config:-$candidato}"
-    saida="$(ACAO=consultar CONFIG="$candidato" PLUGIN="$PASTA" node -e "$(codigo_que_edita_a_config)" 2>/dev/null)" \
-      || falha "Não consegui ler $candidato. Confira o arquivo antes de tentar de novo."
-    if [ "$saida" = outra ]; then
-      outra="$candidato"
-      saida=""
-    elif [ -n "$saida" ]; then
-      config="$candidato"
-      break
+  localizar_registro
+  IFS='|' read -r tipo provedor_atual modelo_atual personalizado revisao origem <<<"$registro"
+  if [ "$tipo" = outra ]; then
+    aviso "Encontrei outra cópia do $NOME em $config"
+    printf '  Registro anterior: %s\n  Nova pasta: %s\n' "$origem" "$PASTA"
+    echo "  Vou guardar uma cópia da configuração e manter as opções do plugin."
+    echo "  A pasta antiga e seu .env ficam intactos. As chaves não serão copiadas."
+    tem_terminal || falha "Para confirmar a substituição, rode ./setup.sh $pedido em um terminal. Nada mudou."
+    if ! confirmar "  Substituir o registro anterior e instalar o plugin desta pasta? [s/N] "; then
+      ok "Mantive a instalação anterior. Nada mudou."
+      return 0
     fi
-  done
-  config="${config:-$PASTA_OPENCODE/opencode.jsonc}"
-  if [ -z "$saida" ] && [ -n "$outra" ]; then
-    falha "O arquivo $outra já aponta para outra cópia do $NOME. Rode ./setup.sh modelo na pasta registrada ou confira o caminho em plugins."
+    pedido=instalar
   fi
-  IFS='|' read -r provedor_atual modelo_atual personalizado <<<"$saida"
   provedor_atual="$(provedor_valido "$provedor_atual")"
   provedor_atual="${provedor_atual:-ollama}"
   if [ -z "$modelo_atual" ]; then
@@ -426,12 +468,12 @@ configurar() {
   fi
   PROVEDOR="$provedor_atual"
   MODELO="$modelo_atual"
-  if [ "$pedido" = modelo ] && [ -z "$saida" ]; then
+  if [ "$pedido" = modelo ] && [ -z "$registro" ]; then
     aviso "Não encontrei esta pasta nos plugins de $PASTA_OPENCODE."
     MODELO=""
   fi
   escolher_modelo "$@"
-  if [ "$pedido" = modelo ] && [ -z "$saida" ]; then
+  if [ "$pedido" = modelo ] && [ -z "$registro" ]; then
     if [ -z "$MODELO" ]; then ok "Nada mudou."; return 0; fi
     tem_terminal || falha "Para instalar com esse modelo, rode ./setup.sh instalar $PROVEDOR $MODELO"
     if ! confirmar "  Instalar o plugin desta pasta com $MODELO ($PROVEDOR)? [s/N] "; then
@@ -445,7 +487,11 @@ configurar() {
       return 0
     fi
     # Atualizar sem escolher outro modelo preserva até opções implícitas e aliases.
-    if [ -n "$saida" ]; then codigo=10; fi
+    if [ "$tipo" = outra ]; then
+      manter_modelo=1
+    elif [ "$tipo" = minha ]; then
+      codigo=10
+    fi
   elif [ "$PROVEDOR" != "$provedor_atual" ] && [ -n "$personalizado" ]; then
     falha "A opção $personalizado do $NOME em $config é fixa. Remova essa opção antes de trocar de provedor para não enviar a chave ao serviço errado."
   fi
@@ -457,16 +503,17 @@ configurar() {
   if [ "$personalizado" = apiKeyEnv ]; then
     aviso "Mantive a variável de chave personalizada em apiKeyEnv."
   else
-    garantir_chave "$PROVEDOR" "${saida:+$provedor_atual}"
+    garantir_chave "$PROVEDOR" "${registro:+$provedor_atual}"
   fi
 
-  # 4. Registrar o plugin ou atualizar só o modelo desta pasta -------------------
+  # 4. Registrar o plugin, substituir o registro confirmado ou atualizar o modelo
   if [ "$pedido" = instalar ]; then
     etapa "4/5 · Colocando o plugin no OpenCode"
     mkdir -p "$PASTA_OPENCODE"
   fi
   if [ "$codigo" -eq 0 ]; then
     saida="$(ACAO=colocar CONFIG="$config" PLUGIN="$PASTA" PROVEDOR="$PROVEDOR" MODELO="$MODELO" \
+      SUBSTITUIR="$revisao" MANTER_MODELO="$manter_modelo" \
       node -e "$(codigo_que_edita_a_config)" 2>/dev/null)" || codigo=$?
   fi
   case "$codigo" in
@@ -478,11 +525,12 @@ configurar() {
       ok "O OpenCode já tinha este plugin. Não mudei nada."
       ;;
     11)
-      aviso "O OpenCode já usa este plugin de outra pasta: $saida"
-      aviso "Não mudei nada. Se quiser usar esta pasta, troque esse caminho por $PASTA em $config"
-      falta_passo_manual=1
+      falha "O registro mudou durante a instalação. Não sobrescrevi $config. Rode o comando de novo."
       ;;
     *)
+      if [ "$tipo" = outra ]; then
+        falha "Não consegui substituir o registro em $config. Confira a lista plugins e as permissões do arquivo."
+      fi
       aviso "Não consegui mexer no arquivo $config sozinho."
       echo "    Confira a entrada de $PASTA na lista \"plugins\" e as opções provider e model."
       falta_passo_manual=1
@@ -721,10 +769,11 @@ desinstalar() {
 # Mexe na lista "plugins" do arquivo de configuração do OpenCode, sem apagar
 # comentários nem mexer no resto. Guarda uma cópia do arquivo antes de mudar.
 #
-# ACAO=consultar: lê provedor, modelo e presença de opções de conexão desta pasta.
-# ACAO=colocar: registra a pasta ou atualiza provider e model nas opções do plugin.
+# ACAO=consultar: identifica o registro e lê provedor, modelo e opções de conexão.
+# ACAO=colocar: registra a pasta ou atualiza a entrada existente. SUBSTITUIR
+#   identifica a versão do arquivo e o registro que a pessoa autorizou trocar.
 #   Respostas: 0 = colocou (escreve o caminho da cópia),
-#   11 = já está lá vindo de outra pasta, 2 = não deu para mexer com segurança.
+#   11 = registro mudou, 2 = não deu para mexer com segurança.
 # ACAO=tirar: tira da lista tudo que aponta para esta pasta.
 #   Respostas: 0 = tirou (escreve "copia=<caminho>"), 10 = não estava lá,
 #   2 = não deu para mexer com segurança. Nos dois casos escreve "outra=<nome>"
@@ -815,8 +864,9 @@ function deQuemE(item) {
   let nome = typeof item === "string" ? item : item && typeof item.package === "string" ? item.package : "";
   if (!nome) return { tipo: "", nome };
   const original = nome;
-  if (meuNome && nome === meuNome) return { tipo: "outra", nome: original };
-  if (nome.startsWith("file://")) {
+  const pacote = nome.replace(/^npm:/, "").replace(/@[\w.+*~^-]+$/, "");
+  if (meuNome && pacote === meuNome) return { tipo: "outra", nome: original };
+  if (nome.startsWith("file:/")) {
     try { nome = require("node:url").fileURLToPath(nome); }
     catch { return { tipo: "", nome: original }; }
   }
@@ -827,7 +877,10 @@ function deQuemE(item) {
   if (real === minhaPasta || real === path.join(minhaPasta, "dist", "index.js")) {
     return { tipo: "minha", nome: original };
   }
-  if (meuNome && nomeDoPacote(nome) === meuNome) return { tipo: "outra", nome: original };
+  // Instalações manuais podem apontar para a pasta ou direto para dist/index.js.
+  const raiz = real.endsWith(path.sep + path.join("dist", "index.js")) ? path.dirname(path.dirname(real)) : real;
+  const semManifesto = path.basename(raiz) === meuNome && !fs.existsSync(path.join(raiz, "package.json"));
+  if (meuNome && (semManifesto || nomeDoPacote(raiz) === meuNome)) return { tipo: "outra", nome: original };
   return { tipo: "", nome: original };
 }
 
@@ -879,22 +932,32 @@ function guardarCopiaEEscrever(novo) {
 
 const texto = fs.existsSync(arquivo) ? fs.readFileSync(arquivo, "utf8") : "";
 
+// A compilação e as perguntas podem demorar. Só vale a confirmação para a
+// mesma entrada no mesmo arquivo que foi mostrado no início.
+function revisao(indice) {
+  return require("node:crypto").createHash("sha256").update(JSON.stringify([arquivo, indice, texto])).digest("hex");
+}
+
 function consultar() {
   if (!texto.trim()) return;
   const { config } = lerConfig(texto);
-  const item = config.plugins?.find((p) => deQuemE(p).tipo === "minha");
-  if (!item) {
-    if (config.plugins?.some((p) => deQuemE(p).tipo === "outra")) console.log("outra");
-    return;
-  }
-  const { provider, model, endpoint, apiKeyEnv } = item.options ?? {};
   const campo = (v) => typeof v === "string" ? v.trim().replace(/[|\x00-\x1f]/g, "") : "";
-  const personalizado = campo(apiKeyEnv) ? "apiKeyEnv" : campo(endpoint) ? "endpoint" : "";
-  console.log([campo(provider), campo(model), personalizado].join("|"));
+  for (const [indice, item] of (config.plugins || []).entries()) {
+    const dono = deQuemE(item);
+    if (!dono.tipo) continue;
+    const { provider, model, endpoint, apiKeyEnv } = item.options ?? {};
+    const personalizado = campo(apiKeyEnv) ? "apiKeyEnv" : campo(endpoint) ? "endpoint" : "";
+    const campos = [dono.tipo, campo(provider), campo(model), personalizado];
+    if (dono.tipo === "outra") campos.push(revisao(indice), JSON.stringify(dono.nome));
+    console.log(campos.join("|"));
+  }
 }
 
 function colocar() {
+  const substituir = process.env.SUBSTITUIR;
+  const manterModelo = process.env.MANTER_MODELO === "1";
   if (texto.trim() === "") {
+    if (substituir) process.exit(11);
     fs.writeFileSync(arquivo, '{\n  "plugins": [\n    ' + entrada + "\n  ]\n}\n");
     process.exit(0);
   }
@@ -908,9 +971,10 @@ function colocar() {
   }
 
   const donos = (config.plugins || []).map(deQuemE);
-  const indice = donos.findIndex((d) => d.tipo === "minha");
-  const outra = donos.find((d) => d.tipo === "outra");
-  if (indice < 0 && outra) { console.log(outra.nome); process.exit(11); }
+  const indice = substituir
+    ? donos.findIndex((d, i) => d.tipo === "outra" && revisao(i) === substituir)
+    : donos.findIndex((d) => d.tipo === "minha");
+  if (indice < 0 && (substituir || donos.some((d) => d.tipo === "outra"))) process.exit(11);
 
   const recuoDaLinha = (pos) => /^[ \t]*/.exec(texto.slice(texto.lastIndexOf("\n", pos - 1) + 1))[0];
 
@@ -940,19 +1004,28 @@ function colocar() {
   }
 
   const chave = chaveDoObjeto(tokens, "plugins");
-  function atualizarModelo() {
+  function atualizarEntrada() {
     const { inicio } = itensDaLista(tokens, chave + 2)[indice];
     const item = tokens[inicio];
     if (item.tipo === "texto") {
-      return [[item.ini, JSON.stringify({ package: item.valor, options: opcoes }), item.fim]];
+      const pacote = substituir ? pastaPlugin : item.valor;
+      const valor = manterModelo ? pacote : { package: pacote, options: opcoes };
+      return [[item.ini, JSON.stringify(valor), item.fim]];
+    }
+    const edicoes = [];
+    if (substituir) {
+      const pos = chaveDoObjeto(tokens, "package", inicio);
+      if (pos < 0 || tokens[pos + 2].tipo !== "texto") process.exit(2);
+      const antigo = tokens[pos + 2];
+      edicoes.push([antigo.ini, JSON.stringify(pastaPlugin), antigo.fim]);
+      if (manterModelo) return edicoes;
     }
     const chaveOpcoes = chaveDoObjeto(tokens, "options", inicio);
     if (chaveOpcoes < 0) {
-      return colocarNoFim(inicio, recuoDaLinha(item.ini), () => '"options": ' + JSON.stringify(opcoes));
+      return edicoes.concat(colocarNoFim(inicio, recuoDaLinha(item.ini), () => '"options": ' + JSON.stringify(opcoes)));
     }
     const abre = chaveOpcoes + 2;
     if (tokens[abre].tipo !== "{") process.exit(2);
-    const edicoes = [];
     const novas = [];
     for (const [nome, valor] of Object.entries(opcoes)) {
       const pos = chaveDoObjeto(tokens, nome, abre);
@@ -972,7 +1045,7 @@ function colocar() {
 
   let mudancas;
   if (indice >= 0) {
-    mudancas = atualizarModelo();
+    mudancas = atualizarEntrada();
   } else if (chave >= 0) {
     if (!tokens[chave + 2] || tokens[chave + 2].tipo !== "[") process.exit(2);
     mudancas = colocarNoFim(chave + 2, recuoDaLinha(tokens[chave].ini), () => entrada);
@@ -989,8 +1062,20 @@ function colocar() {
 
   try {
     const conferido = lerConfig(novo).config;
-    const salvo = conferido.plugins.find((p) => deQuemE(p).tipo === "minha");
-    if (salvo?.options?.provider !== opcoes.provider || salvo.options.model !== opcoes.model) process.exit(2);
+    // Confere o documento inteiro, inclusive os outros plugins e as permissões.
+    if (indice < 0) {
+      (config.plugins ??= []).push(JSON.parse(entrada));
+    } else {
+      const antigo = config.plugins[indice];
+      const pacote = substituir ? pastaPlugin : donos[indice].nome;
+      if (typeof antigo === "string") {
+        config.plugins[indice] = manterModelo ? pacote : { package: pacote, options: opcoes };
+      } else {
+        antigo.package = pacote;
+        if (!manterModelo) antigo.options = { ...antigo.options, ...opcoes };
+      }
+    }
+    if (!require("node:util").isDeepStrictEqual(conferido, config)) process.exit(2);
   } catch {
     process.exit(2);
   }
