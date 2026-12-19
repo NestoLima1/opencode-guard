@@ -58,18 +58,30 @@ Detalhes do provedor `openrouter`:
 ./setup.sh
 ```
 
-O script instala o plugin, pede sua chave do Ollama (só se ela ainda não estiver salva) e coloca o plugin na lista do OpenCode, sem mudar mais nada. Se preferir fazer na mão, siga os passos abaixo.
+Escolha o modelo que vai avaliar as permissões. O script pede a chave do provedor escolhido se ela ainda não estiver salva. **Enter** mantém o modelo atual ou usa `clef:27b` na primeira instalação.
 
-O mesmo script também troca a chave de API e desinstala:
+| Opção | Modelo | Provedor | Chave |
+| --- | --- | --- | --- |
+| 1 | `clef:27b` | Ollama Cloud | `OLLAMA_API_KEY` |
+| 2 | `cloudflare/clef` | OpenRouter | `OPENROUTER_API_KEY` |
+| 3 | `cloudflare/clef-flash` | OpenRouter | `OPENROUTER_API_KEY` |
+
+Para trocar depois, rode `./setup.sh modelo`. A escolha fica salva em `options.provider` e `options.model` do Clef Guard. O modelo principal do OpenCode, os outros plugins e os comentários do JSONC ficam intactos. Confira a escolha com `/clef status` no OpenCode.
 
 | Comando | O que faz |
 | --- | --- |
 | `./setup.sh` | Instala ou atualiza o plugin (o mesmo que `./setup.sh instalar`) |
+| `./setup.sh instalar cloudflare/clef` | Instala com o modelo indicado pelo ID, sem abrir o menu |
+| `./setup.sh modelo` | Abre o menu para trocar o modelo sem reinstalar. Para ir direto, use `./setup.sh modelo cloudflare/clef-flash` |
 | `./setup.sh chave` | Troca a chave de API: pergunta se é do Ollama ou do OpenRouter e pede a nova sem mostrar na tela. Use `./setup.sh chave openrouter` (ou `chave ollama`) para ir direto. A troca vale na próxima ação avaliada, sem reiniciar o OpenCode |
 | `./setup.sh desinstalar` | Tira o plugin da lista do OpenCode (guarda uma cópia do arquivo antes e não mexe em comentários nem em outros plugins), apaga `node_modules`/`dist` e pergunta se você quer apagar também as chaves do `.env` do plugin e o histórico de decisões |
 | `./setup.sh ajuda` | Mostra como usar |
 
-Sem terminal para perguntar (ex.: rodando por um agente de IA), passe a chave nova pela variável: `OLLAMA_API_KEY=nova_chave ./setup.sh chave` ou `OPENROUTER_API_KEY=nova_chave ./setup.sh chave openrouter`. Nesse modo, `desinstalar` não apaga as chaves nem o histórico.
+Sem terminal, use o ID da tabela e defina a variável da chave do provedor caso ela ainda não esteja salva. Por exemplo, com `OPENROUTER_API_KEY` disponível no ambiente, rode `./setup.sh instalar cloudflare/clef`. Sem ID, a instalação mantém o modelo atual ou usa o padrão. As variáveis `OPENCODE_CLEF_PROVIDER` e `OPENCODE_CLEF_MODEL` no ambiente do OpenCode têm prioridade sobre o arquivo.
+
+Se você fixou `endpoint` ou `apiKeyEnv` nas opções do plugin, revise essas opções antes de trocar de provedor. Para usar os dois serviços, guarde as chaves separadamente em `OLLAMA_API_KEY` e `OPENROUTER_API_KEY`. A chave genérica `OPENCODE_CLEF_API_KEY` no `.env` do plugin tem prioridade sobre ambas.
+
+Para trocar só a chave sem terminal, use `OLLAMA_API_KEY=nova_chave ./setup.sh chave` ou `OPENROUTER_API_KEY=nova_chave ./setup.sh chave openrouter`. Nesse modo, `desinstalar` não apaga as chaves nem o histórico.
 
 ### 1. Instalar dependências e compilar
 

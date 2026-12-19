@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 #
-# Instala, troca a chave de API ou desinstala o plugin Clef Guard no OpenCode.
+# Instala, configura ou desinstala o plugin Clef Guard no OpenCode.
 #
 # Como usar (dentro da pasta do plugin):
 #   ./setup.sh                    instala ou atualiza o plugin
+#   ./setup.sh modelo             escolhe o modelo de decisão do plugin
+#   ./setup.sh modelo cloudflare/clef-flash   troca direto para o Clef Flash do OpenRouter
 #   ./setup.sh chave              troca a chave de API (do Ollama ou do OpenRouter)
 #   ./setup.sh chave openrouter   troca direto a chave do OpenRouter (ou: chave ollama)
 #   ./setup.sh desinstalar        tira o plugin do OpenCode
@@ -12,7 +14,7 @@
 # Instalar:
 #   1. Confere se o computador tem o Node.js 22 (ou mais novo).
 #   2. Instala e prepara o plugin.
-#   3. Pede sua chave do Ollama, só se ela ainda não estiver salva.
+#   3. Escolhe o modelo e pede a chave do provedor, só se ela ainda não estiver salva.
 #   4. Coloca o plugin na lista do OpenCode (guarda uma cópia do arquivo antes).
 #   5. Recarrega o OpenCode.
 #
@@ -78,7 +80,7 @@ confirmar() {
 # Separa o nome do serviço da chave: "ollama" ou "openrouter" (nada, se não conhecer).
 provedor_valido() {
   case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
-    ollama | ollama-cloud) echo "ollama" ;;
+    ollama | ollama-cloud | systemone) echo "ollama" ;;
     openrouter | open-router | or) echo "openrouter" ;;
   esac
 }
@@ -175,12 +177,21 @@ Plugin $NOME para o OpenCode
 
 Como usar (dentro da pasta do plugin):
   ./setup.sh                    instala ou atualiza o plugin
+  ./setup.sh instalar [ID]      instala com o modelo escolhido
+  ./setup.sh modelo [ID]        escolhe ou troca o modelo de decisão do plugin
   ./setup.sh chave              troca a chave de API (do Ollama ou do OpenRouter)
   ./setup.sh chave openrouter   troca direto a chave do OpenRouter (ou: chave ollama)
   ./setup.sh desinstalar        tira o plugin do OpenCode
   ./setup.sh ajuda              mostra esta ajuda
 
-Sem terminal para perguntar (ex.: agente de IA), passe a chave pela variável:
+Modelos disponíveis
+  clef:27b                  Ollama Cloud (padrão)
+  cloudflare/clef           OpenRouter
+  cloudflare/clef-flash     OpenRouter
+
+Exemplos sem terminal interativo
+  OPENROUTER_API_KEY=sua_chave ./setup.sh instalar cloudflare/clef
+  ./setup.sh modelo cloudflare/clef-flash
   OLLAMA_API_KEY=nova_chave ./setup.sh chave
   OPENROUTER_API_KEY=nova_chave ./setup.sh chave openrouter
 AJUDA
@@ -189,7 +200,7 @@ AJUDA
 # =============================================================================
 # Instalar
 # =============================================================================
-instalar() {
+preparar_plugin() {
   printf 'Configurando o plugin %s no OpenCode\n' "$NOME"
 
   # 1. Conferir o computador ---------------------------------------------------
@@ -204,9 +215,8 @@ instalar() {
     || falha "Seu Node.js é a versão $versao_node, mas o plugin precisa da 22 ou mais nova. Atualize em https://nodejs.org e rode de novo."
   ok "Node.js $versao_node"
 
-  local tem_opencode=0 versao_oc="" maior menor
+  local versao_oc="" maior menor
   if command -v opencode >/dev/null 2>&1; then
-    tem_opencode=1
     versao_oc="$(opencode --version 2>/dev/null | grep -Eo '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1 || true)"
     if [ -n "$versao_oc" ]; then
       maior="${versao_oc%%.*}"
@@ -236,45 +246,130 @@ instalar() {
     || falha "Não consegui preparar o plugin. O motivo está nas mensagens acima."
   [ -f dist/index.js ] || falha "Não consegui preparar o plugin. Rode o script de novo."
   ok "Plugin instalado"
+}
 
-  # 3. Chave do Ollama ---------------------------------------------------------
-  etapa "3/5 · Chave do Ollama"
-  dados_do_provedor ollama
+# $1 = provedor escolhido, $2 = provedor anterior (vazio na primeira instalação).
+garantir_chave() {
+  dados_do_provedor "$1"
   local chave_aqui chave_geral
+  if [ -n "$(ler_chave "$CHAVE_DO_PLUGIN" OPENCODE_CLEF_API_KEY)" ]; then
+    if [ -n "$2" ] && [ "$1" != "$2" ]; then
+      falha "OPENCODE_CLEF_API_KEY em $CHAVE_DO_PLUGIN vale para os dois serviços. Separe as chaves em OLLAMA_API_KEY e OPENROUTER_API_KEY antes de trocar de provedor."
+    fi
+    aviso "O plugin usa OPENCODE_CLEF_API_KEY de $CHAVE_DO_PLUGIN. Confira se ela é do $NOME_DO_SERVICO."
+    return 0
+  fi
   chave_aqui="$(ler_chave "$CHAVE_DO_PLUGIN" "$VAR_DA_CHAVE")"
   chave_geral="$(ler_chave "$CHAVE_GERAL" "$VAR_DA_CHAVE")"
   if chave_valida "$chave_aqui"; then
     ok "Sua chave já estava salva."
-  elif [ -z "$chave_aqui" ] && chave_valida "$chave_geral"; then
+  elif [ -z "$chave_aqui" ] && chave_valida "$chave_geral" \
+    && [ -z "$(ler_chave "$CHAVE_GERAL" OPENCODE_CLEF_API_KEY)" ]; then
     ok "Sua chave já estava salva em $CHAVE_GERAL."
-  elif chave_valida "${OLLAMA_API_KEY:-}"; then
-    salvar_chave "$VAR_DA_CHAVE" "$OLLAMA_API_KEY"
-    ok "Usei a chave do Ollama que já estava no seu terminal e salvei em $CHAVE_DO_PLUGIN."
+  elif chave_valida "${!VAR_DA_CHAVE:-}"; then
+    salvar_chave "$VAR_DA_CHAVE" "${!VAR_DA_CHAVE}"
+    ok "Salvei a chave do $NOME_DO_SERVICO do seu terminal em $CHAVE_DO_PLUGIN."
   else
     tem_terminal \
-      || falha "Preciso da sua chave do Ollama, mas não consigo perguntar por aqui. Rode assim: OLLAMA_API_KEY=sua_chave ./setup.sh"
-    echo "  O plugin precisa da sua chave do Ollama para funcionar."
+      || falha "Falta a chave do $NOME_DO_SERVICO. Defina $VAR_DA_CHAVE e rode o mesmo comando de novo."
+    echo "  O plugin precisa da sua chave do $NOME_DO_SERVICO para funcionar."
     echo "  Crie ou copie uma em: $SITE_DA_CHAVE"
     perguntar_chave
     salvar_chave "$VAR_DA_CHAVE" "$CHAVE_DIGITADA"
     ok "Chave salva em $CHAVE_DO_PLUGIN (só você consegue abrir esse arquivo)."
   fi
+}
 
-  # 4. Colocar o plugin na lista do OpenCode -----------------------------------
-  etapa "4/5 · Colocando o plugin no OpenCode"
-  local config saida="" codigo=0 falta_passo_manual=0
-  mkdir -p "$PASTA_OPENCODE"
-  if [ -f "$PASTA_OPENCODE/opencode.jsonc" ]; then
-    config="$PASTA_OPENCODE/opencode.jsonc"
-  elif [ -f "$PASTA_OPENCODE/opencode.json" ]; then
-    config="$PASTA_OPENCODE/opencode.json"
-  else
-    config="$PASTA_OPENCODE/opencode.jsonc"
+# Preenche PROVEDOR e MODELO. Enter mantém os valores atuais.
+escolher_modelo() {
+  local pedido="$1" escolha="$2" interativo=0
+  if [ -z "$escolha" ]; then
+    if tem_terminal; then
+      interativo=1
+      echo "  Qual modelo deve avaliar as permissões?"
+      echo "    1) clef:27b               (Ollama Cloud)"
+      echo "    2) cloudflare/clef        (OpenRouter)"
+      echo "    3) cloudflare/clef-flash  (OpenRouter)"
+    elif [ "$pedido" = modelo ]; then
+      falha "Sem terminal, informe o modelo. Exemplo: ./setup.sh modelo cloudflare/clef-flash"
+    fi
   fi
-  saida="$(ACAO=colocar CONFIG="$config" PLUGIN="$PASTA" node -e "$(codigo_que_edita_a_config)" 2>/dev/null)" || codigo=$?
+  while :; do
+    if [ "$interativo" -eq 1 ]; then
+      printf '  Digite o número ou o ID (Enter mantém %s): ' "$MODELO"
+      read -r escolha </dev/tty || escolha=""
+    fi
+    case "$escolha" in
+      "") return 0 ;;
+      1 | clef:27b) PROVEDOR=ollama; MODELO=clef:27b; return 0 ;;
+      2 | cloudflare/clef) PROVEDOR=openrouter; MODELO=cloudflare/clef; return 0 ;;
+      3 | cloudflare/clef-flash) PROVEDOR=openrouter; MODELO=cloudflare/clef-flash; return 0 ;;
+      *)
+        [ "$interativo" -eq 1 ] || falha "Modelo inválido. Use clef:27b, cloudflare/clef ou cloudflare/clef-flash."
+        aviso "Não entendi. Escolha 1, 2 ou 3."
+        ;;
+    esac
+  done
+}
+
+configurar() {
+  local pedido="$1" config="$PASTA_OPENCODE/opencode.jsonc"
+  local saida="" codigo=0 falta_passo_manual=0 provedor_atual modelo_atual personalizado
+  local PROVEDOR MODELO
+  [ "$#" -le 2 ] || falha "Informe apenas o ID do modelo. Veja ./setup.sh ajuda."
+  if [ "$pedido" = instalar ]; then
+    preparar_plugin
+    etapa "3/5 · Modelo de decisão e chave de API"
+  else
+    command -v node >/dev/null 2>&1 || falha "Preciso do Node.js para editar a configuração do OpenCode."
+    etapa "Modelo de decisão do $NOME"
+  fi
+  if [ ! -f "$config" ] && [ -f "$PASTA_OPENCODE/opencode.json" ]; then
+    config="$PASTA_OPENCODE/opencode.json"
+  fi
+  saida="$(ACAO=consultar CONFIG="$config" PLUGIN="$PASTA" node -e "$(codigo_que_edita_a_config)" 2>/dev/null)" \
+    || falha "Não consegui ler $config. Confira o arquivo antes de tentar de novo."
+  if [ -z "$saida" ] && [ "$pedido" = modelo ]; then
+    falha "Esta pasta ainda não está na lista de plugins do OpenCode. Rode ./setup.sh para instalar."
+  fi
+  IFS='|' read -r provedor_atual modelo_atual personalizado <<<"$saida"
+  provedor_atual="$(provedor_valido "$provedor_atual")"
+  provedor_atual="${provedor_atual:-ollama}"
+  if [ -z "$modelo_atual" ]; then
+    if [ "$provedor_atual" = openrouter ]; then modelo_atual=cloudflare/clef; else modelo_atual=clef:27b; fi
+  fi
+  PROVEDOR="$provedor_atual"
+  MODELO="$modelo_atual"
+  escolher_modelo "$pedido" "${2:-}"
+  if [ "$PROVEDOR" = "$provedor_atual" ] && [ "$MODELO" = "$modelo_atual" ]; then
+    if [ "$pedido" = modelo ]; then
+      ok "Modelo mantido. Nada mudou."
+      return 0
+    fi
+    # Atualizar sem escolher outro modelo preserva até opções implícitas e aliases.
+    if [ -n "$saida" ]; then codigo=10; fi
+  elif [ "$PROVEDOR" != "$provedor_atual" ] && [ -n "$personalizado" ]; then
+    falha "A opção $personalizado do $NOME em $config é fixa. Remova essa opção antes de trocar de provedor para não enviar a chave ao serviço errado."
+  fi
+  ok "Modelo: $MODELO ($PROVEDOR)"
+  if [ "$personalizado" = apiKeyEnv ]; then
+    aviso "Mantive a variável de chave personalizada em apiKeyEnv."
+  else
+    garantir_chave "$PROVEDOR" "${saida:+$provedor_atual}"
+  fi
+
+  # 4. Registrar o plugin ou atualizar só o modelo desta pasta -------------------
+  if [ "$pedido" = instalar ]; then
+    etapa "4/5 · Colocando o plugin no OpenCode"
+    mkdir -p "$PASTA_OPENCODE"
+  fi
+  if [ "$codigo" -eq 0 ]; then
+    saida="$(ACAO=colocar CONFIG="$config" PLUGIN="$PASTA" PROVEDOR="$PROVEDOR" MODELO="$MODELO" \
+      node -e "$(codigo_que_edita_a_config)" 2>/dev/null)" || codigo=$?
+  fi
   case "$codigo" in
     0)
-      ok "Plugin colocado em $config"
+      ok "Configuração salva em $config"
       if [ -n "$saida" ]; then ok "Cópia do arquivo de antes: $saida"; fi
       ;;
     10)
@@ -287,25 +382,26 @@ instalar() {
       ;;
     *)
       aviso "Não consegui mexer no arquivo $config sozinho."
-      echo "    Abra esse arquivo e coloque isto dentro da lista \"plugins\":"
-      echo "      { \"package\": \"$PASTA\" }"
+      echo "    Confira a entrada de $PASTA na lista \"plugins\" e as opções provider e model."
       falta_passo_manual=1
       ;;
   esac
 
   # 5. Recarregar o OpenCode ---------------------------------------------------
-  etapa "5/5 · Recarregando o OpenCode"
-  if [ "$tem_opencode" -eq 1 ] && opencode reload >/dev/null 2>&1; then
-    ok "OpenCode recarregado"
-  else
-    aviso "Se o OpenCode estiver aberto, feche e abra de novo para o plugin aparecer."
+  if [ "$pedido" = modelo ] && [ "$falta_passo_manual" -eq 1 ]; then
+    falha "Não consegui trocar o modelo."
   fi
+  if [ -n "${OPENCODE_CLEF_PROVIDER:-}${OPENCODE_CLEF_MODEL:-}" ]; then
+    aviso "OPENCODE_CLEF_PROVIDER e OPENCODE_CLEF_MODEL no ambiente do OpenCode têm prioridade sobre o arquivo."
+  fi
+  if [ "$pedido" = instalar ]; then etapa "5/5 · Recarregando o OpenCode"; fi
+  recarregar_opencode
 
   if [ "$falta_passo_manual" -eq 1 ]; then
     printf '\nQuase lá! Falta só o ajuste manual que aparece acima.\n\n'
   else
     printf '\nPronto! O plugin %s está configurado.\n%s\n' "$NOME" "$DICA_FINAL"
-    printf 'Para trocar a chave depois: ./setup.sh chave\n\n'
+    printf 'Para trocar o modelo: ./setup.sh modelo\nPara trocar a chave: ./setup.sh chave\n\n'
   fi
 }
 
@@ -394,8 +490,7 @@ trocar_chave() {
     aviso "O plugin ainda não está instalado. Para instalar, rode: ./setup.sh"
   fi
   if [ "$provedor" = "openrouter" ]; then
-    echo "  Lembrete: o plugin só usa essa chave com o OpenRouter ligado. No OpenCode, digite"
-    echo "  /clef provider openrouter  (ou coloque \"provider\": \"openrouter\" nas opções do plugin)."
+    echo "  Para usar o OpenRouter, escolha um dos modelos dele em ./setup.sh modelo."
   fi
 
   if [ "$mudou" -eq 1 ]; then
@@ -524,8 +619,9 @@ desinstalar() {
 # Mexe na lista "plugins" do arquivo de configuração do OpenCode, sem apagar
 # comentários nem mexer no resto. Guarda uma cópia do arquivo antes de mudar.
 #
-# ACAO=colocar: coloca { "package": "<pasta do plugin>" } na lista.
-#   Respostas: 0 = colocou (escreve o caminho da cópia), 10 = já estava lá,
+# ACAO=consultar: lê provedor, modelo e presença de opções de conexão desta pasta.
+# ACAO=colocar: registra a pasta ou atualiza provider e model nas opções do plugin.
+#   Respostas: 0 = colocou (escreve o caminho da cópia),
 #   11 = já está lá vindo de outra pasta, 2 = não deu para mexer com segurança.
 # ACAO=tirar: tira da lista tudo que aponta para esta pasta.
 #   Respostas: 0 = tirou (escreve "copia=<caminho>"), 10 = não estava lá,
@@ -537,10 +633,11 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 
-const acao = process.env.ACAO === "tirar" ? "tirar" : "colocar";
+const acao = process.env.ACAO;
 const arquivo = process.env.CONFIG;
 const pastaPlugin = process.env.PLUGIN;
-const entrada = '{ "package": ' + JSON.stringify(pastaPlugin) + " }";
+const opcoes = { provider: process.env.PROVEDOR, model: process.env.MODELO };
+const entrada = JSON.stringify({ package: pastaPlugin, options: opcoes });
 
 function lerTokens(texto) {
   const tokens = [];
@@ -638,15 +735,16 @@ function fechamento(tokens, abre) {
   return -1;
 }
 
-// Posição (nos tokens) da chave "plugins" no primeiro nível do arquivo, ou -1.
-function chaveDosPlugins(tokens) {
+// Procura só nas chaves diretas do objeto, ignorando objetos aninhados.
+function chaveDoObjeto(tokens, nome, abre = 0) {
   let chave = -1;
-  let nivel = 0;
-  tokens.forEach((t, k) => {
+  let nivel = 1;
+  for (let k = abre + 1; nivel && k < tokens.length; k++) {
+    const t = tokens[k];
     if (t.tipo === "{" || t.tipo === "[") nivel++;
     else if (t.tipo === "}" || t.tipo === "]") nivel--;
-    else if (nivel === 1 && t.tipo === "texto" && t.valor === "plugins" && tokens[k + 1] && tokens[k + 1].tipo === ":") chave = k;
-  });
+    else if (nivel === 1 && t.tipo === "texto" && t.valor === nome && tokens[k + 1]?.tipo === ":") chave = k;
+  }
   return chave;
 }
 
@@ -664,13 +762,24 @@ function guardarCopiaEEscrever(novo) {
   const carimbo =
     agora.getFullYear() + dois(agora.getMonth() + 1) + dois(agora.getDate()) + "-" +
     dois(agora.getHours()) + dois(agora.getMinutes()) + dois(agora.getSeconds());
-  const copia = arquivo + ".copia-" + carimbo;
-  fs.copyFileSync(arquivo, copia);
+  const copia = arquivo + ".copia-" + carimbo + "-" + agora.getMilliseconds();
+  fs.copyFileSync(arquivo, copia, fs.constants.COPYFILE_EXCL);
   fs.writeFileSync(arquivo, novo);
   return copia;
 }
 
 const texto = fs.existsSync(arquivo) ? fs.readFileSync(arquivo, "utf8") : "";
+
+function consultar() {
+  if (!texto.trim()) return;
+  const { config } = lerConfig(texto);
+  const item = config.plugins?.find((p) => deQuemE(p).tipo === "minha");
+  if (!item) return;
+  const { provider, model, endpoint, apiKeyEnv } = item.options ?? {};
+  const campo = (v) => typeof v === "string" ? v.trim().replace(/[|\x00-\x1f]/g, "") : "";
+  const personalizado = campo(apiKeyEnv) ? "apiKeyEnv" : campo(endpoint) ? "endpoint" : "";
+  console.log([campo(provider), campo(model), personalizado].join("|"));
+}
 
 function colocar() {
   if (texto.trim() === "") {
@@ -686,11 +795,10 @@ function colocar() {
     process.exit(2);
   }
 
-  for (const item of config.plugins || []) {
-    const dono = deQuemE(item);
-    if (dono.tipo === "minha") process.exit(10);
-    if (dono.tipo === "outra") { console.log(dono.nome); process.exit(11); }
-  }
+  const donos = (config.plugins || []).map(deQuemE);
+  const indice = donos.findIndex((d) => d.tipo === "minha");
+  const outra = donos.find((d) => d.tipo === "outra");
+  if (indice < 0 && outra) { console.log(outra.nome); process.exit(11); }
 
   const recuoDaLinha = (pos) => /^[ \t]*/.exec(texto.slice(texto.lastIndexOf("\n", pos - 1) + 1))[0];
 
@@ -719,9 +827,41 @@ function colocar() {
     return mudancas;
   }
 
-  const chave = chaveDosPlugins(tokens);
+  const chave = chaveDoObjeto(tokens, "plugins");
+  function atualizarModelo() {
+    const { inicio } = itensDaLista(tokens, chave + 2)[indice];
+    const item = tokens[inicio];
+    if (item.tipo === "texto") {
+      return [[item.ini, JSON.stringify({ package: item.valor, options: opcoes }), item.fim]];
+    }
+    const chaveOpcoes = chaveDoObjeto(tokens, "options", inicio);
+    if (chaveOpcoes < 0) {
+      return colocarNoFim(inicio, recuoDaLinha(item.ini), () => '"options": ' + JSON.stringify(opcoes));
+    }
+    const abre = chaveOpcoes + 2;
+    if (tokens[abre].tipo !== "{") process.exit(2);
+    const edicoes = [];
+    const novas = [];
+    for (const [nome, valor] of Object.entries(opcoes)) {
+      const pos = chaveDoObjeto(tokens, nome, abre);
+      if (pos < 0) {
+        novas.push(JSON.stringify(nome) + ": " + JSON.stringify(valor));
+      } else {
+        const antigo = tokens[pos + 2];
+        if (antigo.tipo !== "texto") process.exit(2);
+        edicoes.push([antigo.ini, JSON.stringify(valor), antigo.fim]);
+      }
+    }
+    if (novas.length) {
+      edicoes.push(...colocarNoFim(abre, recuoDaLinha(tokens[abre].ini), () => novas.join(", ")));
+    }
+    return edicoes;
+  }
+
   let mudancas;
-  if (chave >= 0) {
+  if (indice >= 0) {
+    mudancas = atualizarModelo();
+  } else if (chave >= 0) {
     if (!tokens[chave + 2] || tokens[chave + 2].tipo !== "[") process.exit(2);
     mudancas = colocarNoFim(chave + 2, recuoDaLinha(tokens[chave].ini), () => entrada);
   } else {
@@ -731,13 +871,14 @@ function colocar() {
 
   // Aplica de trás para frente para as posições não mudarem no meio do caminho.
   let novo = texto;
-  for (const [pos, pedaco] of mudancas.sort((a, b) => b[0] - a[0])) {
-    novo = novo.slice(0, pos) + pedaco + novo.slice(pos);
+  for (const [pos, pedaco, fim = pos] of mudancas.sort((a, b) => b[0] - a[0])) {
+    novo = novo.slice(0, pos) + pedaco + novo.slice(fim);
   }
 
   try {
-    const conferido = JSON.parse(semComentarios(novo, lerTokens(novo)));
-    if (!conferido.plugins.some((p) => p && p.package === pastaPlugin)) process.exit(2);
+    const conferido = lerConfig(novo).config;
+    const salvo = conferido.plugins.find((p) => deQuemE(p).tipo === "minha");
+    if (salvo?.options?.provider !== opcoes.provider || salvo.options.model !== opcoes.model) process.exit(2);
   } catch {
     process.exit(2);
   }
@@ -822,7 +963,7 @@ function tirar() {
   try {
     for (let vez = 0; vez < quantasMinhas; vez++) {
       tokens = lerTokens(novo);
-      const chave = chaveDosPlugins(tokens);
+      const chave = chaveDoObjeto(tokens, "plugins");
       if (chave < 0 || !tokens[chave + 2] || tokens[chave + 2].tipo !== "[") throw new Error("sem lista");
       const itens = itensDaLista(tokens, chave + 2);
       const meu = itens.find((it) => {
@@ -856,15 +997,18 @@ function tirar() {
 }
 
 if (acao === "tirar") tirar();
+else if (acao === "consultar") consultar();
 else colocar();
 JS
 }
 
 principal() {
   local modo="${1:-instalar}"
+  if [ "$#" -gt 0 ]; then shift; fi
   case "$(printf '%s' "$modo" | tr '[:upper:]' '[:lower:]')" in
-    instalar | install | atualizar | update) instalar ;;
-    chave | trocar-chave | key) shift; trocar_chave "${1:-}" ;;
+    instalar | install | atualizar | update) configurar instalar "$@" ;;
+    modelo | model) configurar modelo "$@" ;;
+    chave | trocar-chave | key) trocar_chave "${1:-}" ;;
     desinstalar | uninstall | remover | remove) desinstalar ;;
     ajuda | help | -h | --help) mostrar_ajuda ;;
     *)
