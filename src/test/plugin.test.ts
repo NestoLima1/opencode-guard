@@ -393,6 +393,36 @@ describe("clef-guard plugin integration", () => {
     await harness.dispose();
   });
 
+  it("uses the selected decision model and keeps ask when a new model omits probabilities", async () => {
+    const sent: unknown[] = [];
+    const harness = await setupHarness(
+      { provider: "openrouter", model: "liquid/d1.3" },
+      async (_url, init) => {
+        const { model } = JSON.parse(String(init?.body));
+        sent.push(model);
+        return Response.json({
+          model,
+          answers: {
+            decision: {
+              type: "choice",
+              choice: "allow",
+              ...(model === "liquid/d1.3" && { confidence: 0.9, probabilities: { allow: 0.95, ask: 0.04, deny: 0.01 } }),
+            },
+            risk_level: { type: "score", score: 0 },
+            boundary_or_secret_risk: { type: "noul", noul: 0 },
+          },
+        });
+      },
+      { OPENROUTER_API_KEY: "fake-key-or" },
+    );
+    const action = { action: "shell", resources: ["npm test"], effect: "ask" } as const;
+    assert.equal((await harness.evaluate(action)).effect, "allow");
+    await harness.runClefCommand("sess-1", "/clef model ~org/decisor-latest:free");
+    assert.equal((await harness.evaluate(action)).effect, "ask");
+    assert.deepEqual(sent, ["liquid/d1.3", "~org/decisor-latest:free"]);
+    await harness.dispose();
+  });
+
   it("instructs OpenCode model to explain commands and forwards description + rawCommand to Clef", async () => {
     let capturedState = "";
     const harness = await setupHarness({}, async (_url, init) => {

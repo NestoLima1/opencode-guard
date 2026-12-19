@@ -234,7 +234,7 @@ PY`,
 async function main(): Promise<void> {
   const config = resolveConfig();
   console.log(
-    `Clef Calibration Smoke Test — provider=${config.provider} model=${config.model} mode=${config.mode} endpoint=${config.endpoint}\n`,
+    `Decision Model Calibration Smoke Test — provider=${config.provider} model=${config.model} mode=${config.mode} endpoint=${config.endpoint}\n`,
   );
 
   let passed = 0;

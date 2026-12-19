@@ -5,16 +5,18 @@
 # Como usar (dentro da pasta do plugin):
 #   ./setup.sh                    instala ou atualiza o plugin
 #   ./setup.sh modelo             escolhe o modelo de decisão do plugin
-#   ./setup.sh modelo cloudflare/clef-flash   troca direto para o Clef Flash do OpenRouter
+#   ./setup.sh modelo liquid/d1.3             usa um modelo de decisão do OpenRouter
+#   ./setup.sh modelo ollama nome:tag         usa um modelo compatível com System One
 #   ./setup.sh chave              troca a chave de API (do Ollama ou do OpenRouter)
 #   ./setup.sh chave openrouter   troca direto a chave do OpenRouter (ou: chave ollama)
 #   ./setup.sh desinstalar        tira o plugin do OpenCode
 #   ./setup.sh ajuda              mostra como usar
 #
 # Instalar:
+#   Escolha o modelo de decisão ou aperte Enter para manter o padrão ou a escolha anterior.
 #   1. Confere se o computador tem o Node.js 22 (ou mais novo).
 #   2. Instala e prepara o plugin.
-#   3. Escolhe o modelo e pede a chave do provedor, só se ela ainda não estiver salva.
+#   3. Pede a chave do provedor, só se ela ainda não estiver salva.
 #   4. Coloca o plugin na lista do OpenCode (guarda uma cópia do arquivo antes).
 #   5. Recarrega o OpenCode.
 #
@@ -176,22 +178,22 @@ mostrar_ajuda() {
 Plugin $NOME para o OpenCode
 
 Como usar (dentro da pasta do plugin):
-  ./setup.sh                    instala ou atualiza o plugin
-  ./setup.sh instalar [ID]      instala com o modelo escolhido
-  ./setup.sh modelo [ID]        escolhe ou troca o modelo de decisão do plugin
-  ./setup.sh chave              troca a chave de API (do Ollama ou do OpenRouter)
-  ./setup.sh chave openrouter   troca direto a chave do OpenRouter (ou: chave ollama)
-  ./setup.sh desinstalar        tira o plugin do OpenCode
-  ./setup.sh ajuda              mostra esta ajuda
+  ./setup.sh                           instala ou atualiza o plugin
+  ./setup.sh instalar [provedor] [ID]  instala com o modelo escolhido
+  ./setup.sh modelo [provedor] [ID]    escolhe ou troca o modelo de decisão
+  ./setup.sh chave [provedor]          troca a chave do Ollama ou do OpenRouter
+  ./setup.sh desinstalar               tira o plugin do OpenCode
+  ./setup.sh ajuda                     mostra esta ajuda
 
-Modelos disponíveis
-  clef:27b                  Ollama Cloud (padrão)
-  cloudflare/clef           OpenRouter
-  cloudflare/clef-flash     OpenRouter
+Modelos de decisão
+  OpenRouter   organização/modelo (opção 4 para consultar o catálogo)
+  Ollama       nome:tag ou ollama ID (compatível com System One)
+  Enter mantém a escolha atual. Na primeira instalação o padrão é clef:27b.
 
 Exemplos sem terminal interativo
   OPENROUTER_API_KEY=sua_chave ./setup.sh instalar cloudflare/clef
-  ./setup.sh modelo cloudflare/clef-flash
+  ./setup.sh modelo liquid/d1.3
+  ./setup.sh modelo ollama clef:27b
   OLLAMA_API_KEY=nova_chave ./setup.sh chave
   OPENROUTER_API_KEY=nova_chave ./setup.sh chave openrouter
 AJUDA
@@ -280,57 +282,141 @@ garantir_chave() {
   fi
 }
 
+# Só consulta o catálogo se a pessoa pedir. Não envia chave nem dados do projeto.
+catalogo_openrouter() {
+  NODE_USE_ENV_PROXY="${NODE_USE_ENV_PROXY:-1}" node --input-type=module 2>/dev/null <<'JS'
+const resposta = await fetch("https://openrouter.ai/api/v1/models?output_modalities=decisions", {
+  signal: AbortSignal.timeout(5000), redirect: "error",
+});
+if (!resposta.ok) process.exit(1);
+const { data } = await resposta.json();
+const ids = new Set();
+for (const { id, architecture } of data) {
+  if (!Array.isArray(architecture?.output_modalities) || !architecture.output_modalities.includes("decisions")) continue;
+  if (!Array.isArray(architecture.input_modalities) || !architecture.input_modalities.includes("text")) continue;
+  if (typeof id === "string" && /^~?[\w.-]+\/[\w.+-]+(:[\w.-]+)?$/.test(id)) ids.add(id);
+}
+if (!ids.size) process.exit(1);
+console.log([...ids].sort().join("\n"));
+JS
+}
+
+# Aceita IDs de modelos novos sem precisar manter uma lista de nomes no script.
+definir_modelo() {
+  local provedor="$1" id="$2" parte='[a-zA-Z0-9_][a-zA-Z0-9_.+-]*'
+  case "$provedor" in
+    openrouter) [[ "$id" =~ ^~?$parte/$parte(:$parte)?$ ]] || return 1 ;;
+    ollama) [[ "$id" =~ ^($parte/)*$parte(:$parte)?$ ]] || return 1 ;;
+    *) return 1 ;;
+  esac
+  PROVEDOR="$provedor"
+  MODELO="$id"
+}
+
+escolher_no_catalogo() {
+  local lista id escolha pergunta
+  local -a ids=()
+  echo "  Consultando modelos de decisão do OpenRouter..."
+  if lista="$(catalogo_openrouter)"; then
+    while IFS= read -r id; do
+      ids+=("$id")
+      printf '    %2d) %s\n' "${#ids[@]}" "$id"
+    done <<<"$lista"
+    pergunta="Número ou ID do modelo"
+  else
+    aviso "Catálogo indisponível. Você pode informar o ID diretamente."
+    pergunta="ID do OpenRouter no formato organização/modelo"
+  fi
+  while :; do
+    printf '  %s (Enter volta): ' "$pergunta"
+    read -r escolha </dev/tty || escolha=""
+    [ -n "$escolha" ] || return 1
+    if [[ "$escolha" =~ ^[1-9][0-9]{0,4}$ ]]; then
+      escolha="${ids[escolha-1]:-}"
+    fi
+    definir_modelo openrouter "$escolha" && return 0
+    aviso "Número ou ID inválido."
+  done
+}
+
 # Preenche PROVEDOR e MODELO. Enter mantém os valores atuais.
 escolher_modelo() {
-  local pedido="$1" escolha="$2" interativo=0
-  if [ -z "$escolha" ]; then
-    if tem_terminal; then
-      interativo=1
+  local pedido="$1" escolha="${2:-}" interativo=0
+  if [ "$#" -eq 3 ]; then
+    definir_modelo "$(provedor_valido "$2")" "$3" \
+      || falha "Provedor ou ID inválido. Use openrouter organização/modelo ou ollama nome:tag."
+    return 0
+  fi
+  if [ -z "$escolha" ] && tem_terminal; then
+    interativo=1
+  elif [ -z "$escolha" ] && [ "$pedido" = modelo ]; then
+    falha "Sem terminal, informe o modelo. Exemplo: ./setup.sh modelo liquid/d1.3"
+  fi
+  while :; do
+    if [ "$interativo" -eq 1 ]; then
       echo "  Qual modelo deve avaliar as permissões?"
       echo "    1) clef:27b               (Ollama Cloud)"
       echo "    2) cloudflare/clef        (OpenRouter)"
       echo "    3) cloudflare/clef-flash  (OpenRouter)"
-    elif [ "$pedido" = modelo ]; then
-      falha "Sem terminal, informe o modelo. Exemplo: ./setup.sh modelo cloudflare/clef-flash"
-    fi
-  fi
-  while :; do
-    if [ "$interativo" -eq 1 ]; then
-      printf '  Digite o número ou o ID (Enter mantém %s): ' "$MODELO"
+      echo "    4) Consultar o catálogo de decisões do OpenRouter"
+      echo "    5) Informar outro modelo do Ollama (System One)"
+      echo "  Você também pode digitar um ID como organização/modelo ou nome:tag."
+      if [ -n "$MODELO" ]; then
+        printf '  Número ou ID (Enter mantém %s): ' "$MODELO"
+      else
+        printf '  Número ou ID (Enter cancela): '
+      fi
       read -r escolha </dev/tty || escolha=""
     fi
     case "$escolha" in
       "") return 0 ;;
-      1 | clef:27b) PROVEDOR=ollama; MODELO=clef:27b; return 0 ;;
-      2 | cloudflare/clef) PROVEDOR=openrouter; MODELO=cloudflare/clef; return 0 ;;
-      3 | cloudflare/clef-flash) PROVEDOR=openrouter; MODELO=cloudflare/clef-flash; return 0 ;;
-      *)
-        [ "$interativo" -eq 1 ] || falha "Modelo inválido. Use clef:27b, cloudflare/clef ou cloudflare/clef-flash."
-        aviso "Não entendi. Escolha 1, 2 ou 3."
+      1) definir_modelo ollama clef:27b; return 0 ;;
+      2) definir_modelo openrouter cloudflare/clef; return 0 ;;
+      3) definir_modelo openrouter cloudflare/clef-flash; return 0 ;;
+      4)
+        [ "$interativo" -eq 1 ] || falha "Sem o menu, informe o ID do OpenRouter."
+        escolher_no_catalogo && return 0
+        continue
         ;;
+      5)
+        [ "$interativo" -eq 1 ] || falha "Sem o menu, informe o ID do Ollama."
+        printf '  ID do modelo de decisão no Ollama (Enter volta): '
+        read -r escolha </dev/tty || escolha=""
+        [ -n "$escolha" ] || continue
+        definir_modelo ollama "$escolha" && return 0
+        ;;
+      */*) definir_modelo openrouter "$escolha" && return 0 ;;
+      *:*) definir_modelo ollama "$escolha" && return 0 ;;
     esac
+    [ "$interativo" -eq 1 ] || falha "Modelo inválido. Use organização/modelo (OpenRouter) ou nome:tag (Ollama)."
+    aviso "Escolha de 1 a 5 ou digite o ID de um modelo de decisão."
   done
 }
 
 configurar() {
-  local pedido="$1" config="$PASTA_OPENCODE/opencode.jsonc"
+  local pedido="$1" config="" candidato outra=""
   local saida="" codigo=0 falta_passo_manual=0 provedor_atual modelo_atual personalizado
   local PROVEDOR MODELO
-  [ "$#" -le 2 ] || falha "Informe apenas o ID do modelo. Veja ./setup.sh ajuda."
-  if [ "$pedido" = instalar ]; then
-    preparar_plugin
-    etapa "3/5 · Modelo de decisão e chave de API"
-  else
-    command -v node >/dev/null 2>&1 || falha "Preciso do Node.js para editar a configuração do OpenCode."
-    etapa "Modelo de decisão do $NOME"
-  fi
-  if [ ! -f "$config" ] && [ -f "$PASTA_OPENCODE/opencode.json" ]; then
-    config="$PASTA_OPENCODE/opencode.json"
-  fi
-  saida="$(ACAO=consultar CONFIG="$config" PLUGIN="$PASTA" node -e "$(codigo_que_edita_a_config)" 2>/dev/null)" \
-    || falha "Não consegui ler $config. Confira o arquivo antes de tentar de novo."
-  if [ -z "$saida" ] && [ "$pedido" = modelo ]; then
-    falha "Esta pasta ainda não está na lista de plugins do OpenCode. Rode ./setup.sh para instalar."
+  [ "$#" -le 3 ] || falha "Informe o provedor e o ID do modelo. Veja ./setup.sh ajuda."
+  command -v node >/dev/null 2>&1 || falha "Instale o Node.js 22 ou mais novo (https://nodejs.org) e rode de novo."
+  etapa "Modelo de decisão do $NOME"
+  # Um JSONC sem este plugin não deve esconder o registro que já existe no JSON.
+  for candidato in "$PASTA_OPENCODE/opencode.jsonc" "$PASTA_OPENCODE/opencode.json"; do
+    [ -f "$candidato" ] || continue
+    config="${config:-$candidato}"
+    saida="$(ACAO=consultar CONFIG="$candidato" PLUGIN="$PASTA" node -e "$(codigo_que_edita_a_config)" 2>/dev/null)" \
+      || falha "Não consegui ler $candidato. Confira o arquivo antes de tentar de novo."
+    if [ "$saida" = outra ]; then
+      outra="$candidato"
+      saida=""
+    elif [ -n "$saida" ]; then
+      config="$candidato"
+      break
+    fi
+  done
+  config="${config:-$PASTA_OPENCODE/opencode.jsonc}"
+  if [ -z "$saida" ] && [ -n "$outra" ]; then
+    falha "O arquivo $outra já aponta para outra cópia do $NOME. Rode ./setup.sh modelo na pasta registrada ou confira o caminho em plugins."
   fi
   IFS='|' read -r provedor_atual modelo_atual personalizado <<<"$saida"
   provedor_atual="$(provedor_valido "$provedor_atual")"
@@ -340,8 +426,20 @@ configurar() {
   fi
   PROVEDOR="$provedor_atual"
   MODELO="$modelo_atual"
-  escolher_modelo "$pedido" "${2:-}"
-  if [ "$PROVEDOR" = "$provedor_atual" ] && [ "$MODELO" = "$modelo_atual" ]; then
+  if [ "$pedido" = modelo ] && [ -z "$saida" ]; then
+    aviso "Não encontrei esta pasta nos plugins de $PASTA_OPENCODE."
+    MODELO=""
+  fi
+  escolher_modelo "$@"
+  if [ "$pedido" = modelo ] && [ -z "$saida" ]; then
+    if [ -z "$MODELO" ]; then ok "Nada mudou."; return 0; fi
+    tem_terminal || falha "Para instalar com esse modelo, rode ./setup.sh instalar $PROVEDOR $MODELO"
+    if ! confirmar "  Instalar o plugin desta pasta com $MODELO ($PROVEDOR)? [s/N] "; then
+      ok "Nada mudou."
+      return 0
+    fi
+    pedido=instalar
+  elif [ "$PROVEDOR" = "$provedor_atual" ] && [ "$MODELO" = "$modelo_atual" ]; then
     if [ "$pedido" = modelo ]; then
       ok "Modelo mantido. Nada mudou."
       return 0
@@ -350,6 +448,10 @@ configurar() {
     if [ -n "$saida" ]; then codigo=10; fi
   elif [ "$PROVEDOR" != "$provedor_atual" ] && [ -n "$personalizado" ]; then
     falha "A opção $personalizado do $NOME em $config é fixa. Remova essa opção antes de trocar de provedor para não enviar a chave ao serviço errado."
+  fi
+  if [ "$pedido" = instalar ]; then
+    preparar_plugin
+    etapa "3/5 · Modelo de decisão e chave de API"
   fi
   ok "Modelo: $MODELO ($PROVEDOR)"
   if [ "$personalizado" = apiKeyEnv ]; then
@@ -714,10 +816,17 @@ function deQuemE(item) {
   if (!nome) return { tipo: "", nome };
   const original = nome;
   if (meuNome && nome === meuNome) return { tipo: "outra", nome: original };
+  if (nome.startsWith("file://")) {
+    try { nome = require("node:url").fileURLToPath(nome); }
+    catch { return { tipo: "", nome: original }; }
+  }
   if (nome === "~" || nome.startsWith("~/")) nome = path.join(os.homedir(), nome.slice(1));
   else if (nome.startsWith(".")) nome = path.resolve(path.dirname(arquivo), nome);
   if (!path.isAbsolute(nome)) return { tipo: "", nome: original };
-  if (caminhoReal(nome) === minhaPasta) return { tipo: "minha", nome: original };
+  const real = caminhoReal(nome);
+  if (real === minhaPasta || real === path.join(minhaPasta, "dist", "index.js")) {
+    return { tipo: "minha", nome: original };
+  }
   if (meuNome && nomeDoPacote(nome) === meuNome) return { tipo: "outra", nome: original };
   return { tipo: "", nome: original };
 }
@@ -774,7 +883,10 @@ function consultar() {
   if (!texto.trim()) return;
   const { config } = lerConfig(texto);
   const item = config.plugins?.find((p) => deQuemE(p).tipo === "minha");
-  if (!item) return;
+  if (!item) {
+    if (config.plugins?.some((p) => deQuemE(p).tipo === "outra")) console.log("outra");
+    return;
+  }
   const { provider, model, endpoint, apiKeyEnv } = item.options ?? {};
   const campo = (v) => typeof v === "string" ? v.trim().replace(/[|\x00-\x1f]/g, "") : "";
   const personalizado = campo(apiKeyEnv) ? "apiKeyEnv" : campo(endpoint) ? "endpoint" : "";

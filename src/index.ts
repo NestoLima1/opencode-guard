@@ -7,7 +7,6 @@ import {
   applyProvider,
   isGuardMode,
   normalizeProvider,
-  PROVIDER_DEFAULTS,
   resolveApiKey,
   resolveConfig,
   shouldEvaluateAction,
@@ -201,9 +200,7 @@ function handleClefCommand(
     }
     case "model": {
       if (!arg || !arg.trim()) {
-        const example =
-          config.provider === "openrouter" ? `${PROVIDER_DEFAULTS.openrouter.model}|cloudflare/clef-flash` : "clef:27b|clef:cloud";
-        return `[clef-guard] Current model: ${config.model} (provider=${config.provider}). Usage: /clef model <${example}>`;
+        return `[clef-guard] Current model: ${config.model} (provider=${config.provider}). Usage: /clef model <decision-model-id>`;
       }
       config.model = arg.trim();
       cache.clear();
@@ -353,7 +350,7 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
           }
         }
 
-        // 4. Query the configured decision model: Clef on Ollama Cloud (/v1/systemone) or OpenRouter Decisions API (/api/v1/decisions)
+        // 4. Query the configured decision model: Ollama Cloud System One (/v1/systemone) or OpenRouter Decisions API (/api/v1/decisions)
         const queryResult = await queryClef(
           {
             action: evalCtx.action,

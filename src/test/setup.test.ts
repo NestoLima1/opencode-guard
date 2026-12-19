@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, it, type TestContext } from "node:test";
 import { parseDotEnv, resolveConfig } from "../config.js";
 
@@ -26,28 +27,106 @@ function fixture(t: TestContext) {
     assert.doesNotMatch(result.stdout + result.stderr, /fake-key/);
     return result.stdout + result.stderr;
   }
-  const read = () => readFileSync(config, "utf8");
-  const backups = () => readdirSync(opencode).filter((f) => f.includes(".copia-"));
-  return { dir, opencode, config, env, envFile, run, read, backups };
-}
-
-describe("setup.sh model selection", { skip: process.platform === "win32" }, () => {
-  it("retries invalid input and accepts a menu number in a terminal", (t) => {
-    if (process.platform !== "linux" || spawnSync("script", ["--version"]).status !== 0) {
-      return t.skip("requires util-linux script");
-    }
-    const { dir, env, read } = fixture(t);
-    const result = spawnSync("script", ["-qec", "bash setup.sh", "/dev/null"], {
+  function menu(input: string, args = "modelo", extraEnv = {}) {
+    const result = spawnSync("script", ["-qec", `bash setup.sh ${args}`, "/dev/null"], {
       cwd: dir,
-      env: { ...env, OPENROUTER_API_KEY: "fake-key-or" },
-      input: "9\n3\n",
+      env: { ...env, OPENROUTER_API_KEY: "fake-key-or", OLLAMA_API_KEY: "fake-key-ol", ...extraEnv },
+      input,
       encoding: "utf8",
       timeout: 5000,
     });
     assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.match(result.stdout, /Escolha 1, 2 ou 3/);
     assert.doesNotMatch(result.stdout, /fake-key/);
+    return result.stdout;
+  }
+  const read = () => readFileSync(config, "utf8");
+  const backups = () => readdirSync(opencode).filter((f) => f.includes(".copia-"));
+  return { dir, opencode, config, envFile, run, menu, read, backups };
+}
+
+const terminal = { skip: process.platform !== "linux" || spawnSync("script", ["--version"]).status !== 0 };
+
+describe("setup.sh model selection", { skip: process.platform === "win32" }, () => {
+  it("retries invalid input and accepts a menu number in a terminal", terminal, (t) => {
+    const { menu, read } = fixture(t);
+    assert.match(menu("9\n3\n", "instalar"), /Escolha de 1 a 5/);
     assert.equal(JSON.parse(read()).plugins[0].options.model, "cloudflare/clef-flash");
+  });
+
+  it("offers installation from the model menu only after confirmation", terminal, (t) => {
+    const { menu, read, dir, opencode } = fixture(t);
+    assert.match(menu("liquid/d1.3\nn\n"), /Instalar o plugin/);
+    assert.deepEqual(readdirSync(opencode), []);
+    assert.ok(!readdirSync(dir).includes(".env"));
+    menu("liquid/d1.3\ns\n");
+    assert.deepEqual(JSON.parse(read()).plugins[0].options, { provider: "openrouter", model: "liquid/d1.3" });
+    menu("5\norg/decisor:1.0\n");
+    assert.deepEqual(JSON.parse(read()).plugins[0].options, { provider: "ollama", model: "org/decisor:1.0" });
+  });
+
+  it("lists only text decision models and supports manual IDs offline", terminal, (t) => {
+    const { dir, config, menu, read } = fixture(t);
+    writeFileSync(config, JSON.stringify({ plugins: [dir] }));
+    writeFileSync(path.join(dir, "mock.cjs"), `
+      globalThis.fetch = async (url, options) => {
+        if (url !== "https://openrouter.ai/api/v1/models?output_modalities=decisions" ||
+            options.headers || process.env.OFFLINE) throw Error();
+        const architecture = { input_modalities: ["text"], output_modalities: ["decisions"] };
+        return Response.json({ data: [
+          { id: "org/decisor:free", architecture },
+          { id: "org/decisor:free", architecture },
+          { id: "org/chat", architecture: { ...architecture, output_modalities: ["text"] } },
+          { id: "org/image", architecture: { ...architecture, input_modalities: ["image"] } },
+          { id: "org/invalid id", architecture }
+        ] });
+      };
+    `);
+    const mock = { NODE_OPTIONS: "--require=./mock.cjs" };
+    const output = menu("4\n99\n1\n", "modelo", mock);
+    assert.match(output, /1\) org\/decisor:free/);
+    assert.match(output, /Número ou ID inválido/);
+    assert.doesNotMatch(output, /org\/(chat|invalid|image)|2\) org\/decisor/);
+    assert.equal(JSON.parse(read()).plugins[0].options.model, "org/decisor:free");
+    const offline = menu("4\n~org/latest\n", "modelo", { ...mock, OFFLINE: "1" });
+    assert.match(offline, /Catálogo indisponível/);
+    assert.equal(JSON.parse(read()).plugins[0].options.model, "~org/latest");
+  });
+
+  it("finds the registered file URL in JSON even when JSONC exists", (t) => {
+    const { config, opencode, run, read, dir } = fixture(t);
+    const json = path.join(opencode, "opencode.json");
+    const url = pathToFileURL(path.join(dir, "dist", "index.js")).href;
+    writeFileSync(config, "{}");
+    writeFileSync(json, JSON.stringify({ plugins: [url] }));
+    run(["modelo", "openrouter", "liquid/d1.3"], { OPENROUTER_API_KEY: "fake-key-or" });
+    assert.equal(read(), "{}");
+    assert.deepEqual(JSON.parse(readFileSync(json, "utf8")).plugins, [
+      { package: url, options: { provider: "openrouter", model: "liquid/d1.3" } },
+    ]);
+  });
+
+  it("accepts custom provider IDs, keeps them on update and rejects invalid IDs", (t) => {
+    const { run, read } = fixture(t);
+    run(["instalar", "org/decisor:free"], { OPENROUTER_API_KEY: "fake-key-or" });
+    assert.deepEqual(JSON.parse(read()).plugins[0].options, { provider: "openrouter", model: "org/decisor:free" });
+    run(["modelo", "ollama", "org/model:v1"], { OLLAMA_API_KEY: "fake-key-ol" });
+    run(["atualizar"]);
+    const saved = read();
+    assert.deepEqual(JSON.parse(saved).plugins[0].options, { provider: "ollama", model: "org/model:v1" });
+    for (const args of [["modelo", "org/no spaces"], ["modelo", "org/a\nb"], ["modelo", "invalid", "test"]]) {
+      assert.match(run(args, {}, 1), /inválido/);
+    }
+    assert.equal(read(), saved);
+  });
+
+  it("never registers a new copy from a non-interactive switch or over another installation", (t) => {
+    const { run, opencode, config, read } = fixture(t);
+    assert.match(run(["modelo", "liquid/d1.3"], {}, 1), /setup.sh instalar openrouter liquid\/d1.3/);
+    assert.deepEqual(readdirSync(opencode), []);
+    const original = JSON.stringify({ plugins: ["opencode-clef-guard"] });
+    writeFileSync(config, original);
+    assert.match(run(["modelo", "liquid/d1.3"], {}, 1), /outra cópia/);
+    assert.equal(read(), original);
   });
 
   it("installs with the selected provider's key, keeps it on update and switches without losing keys", (t) => {

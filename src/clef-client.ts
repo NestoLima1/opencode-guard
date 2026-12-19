@@ -304,7 +304,7 @@ async function querySystemOne(
       return {
         ok: false,
         code: "INVALID_RESPONSE",
-        error: "Unexpected System One response schema from Clef",
+        error: `Unexpected System One response schema from ${config.model}`,
         latencyMs,
       };
     }
@@ -322,8 +322,8 @@ async function querySystemOne(
       ok: false,
       code: isTimeout ? "TIMEOUT" : "NETWORK_ERROR",
       error: isTimeout
-        ? `Clef evaluation timed out after ${config.timeoutMs}ms`
-        : `Network error calling Clef: ${error instanceof Error ? error.message : String(error)}`,
+        ? `System One evaluation timed out after ${config.timeoutMs}ms`
+        : `Network error calling System One: ${error instanceof Error ? error.message : String(error)}`,
       latencyMs,
     };
   }

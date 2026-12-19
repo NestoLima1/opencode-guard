@@ -1,7 +1,7 @@
 {
   "name": "opencode-clef-guard",
   "version": "0.1.0",
-  "description": "Auto Mode permission evaluator for OpenCode v2 using Cloudflare Clef on Ollama Cloud (/v1/systemone) or the OpenRouter Decisions API (/api/v1/decisions)",
+  "description": "Auto Mode permission evaluator for OpenCode v2 using decision models through Ollama Cloud System One or the OpenRouter Decisions API",
   "type": "module",
   "license": "MIT",
   "exports": {
