@@ -340,24 +340,20 @@ describe("clef-guard plugin integration", () => {
         if (String(url).includes("openrouter.ai")) {
           return new Response(
             JSON.stringify({
+              id: "gen-dec-1",
               model: String(body.model),
-              choices: [
-                {
-                  message: {
-                    role: "assistant",
-                    content: JSON.stringify({
-                      reason: "Routine local test run.",
-                      choice: "allow",
-                      p_allow: 0.95,
-                      p_ask: 0.04,
-                      p_deny: 0.01,
-                      confidence: 0.9,
-                      risk_score: 0.3,
-                      secret_risk: 0.02,
-                    }),
-                  },
+              provider: "Cloudflare",
+              answers: {
+                decision: {
+                  type: "choice",
+                  choice: "allow",
+                  probabilities: { allow: 0.95, ask: 0.04, deny: 0.01 },
+                  confidence: 0.9,
                 },
-              ],
+                risk_level: { type: "score", score: 0.3 },
+                boundary_or_secret_risk: { type: "noul", noul: 0.02 },
+              },
+              usage: { input_tokens: 1100, output_tokens: 0, cost: 0.00005 },
             }),
             { status: 200, headers: { "Content-Type": "application/json" } },
           );
@@ -369,14 +365,15 @@ describe("clef-guard plugin integration", () => {
 
     const viaOpenRouter = await harness.evaluate({ action: "shell", resources: ["npm test"], effect: "ask" });
     assert.equal(viaOpenRouter.effect, "allow");
-    assert.equal(urls.at(-1), "https://openrouter.ai/api/v1/chat/completions");
+    assert.equal(urls.at(-1), "https://openrouter.ai/api/v1/decisions");
+    assert.equal(models.at(-1), "cloudflare/clef");
 
     const status = await harness.runClefCommand("sess-1", "/clef status");
     assert.ok(status.includes("provider=openrouter"));
     assert.ok(status.includes("OPENROUTER_API_KEY"));
 
     const log = await harness.runClefCommand("sess-1", "/clef log");
-    assert.ok(log.includes('judge="Routine local test run."'));
+    assert.ok(log.includes("choice=allow"));
 
     const toOllama = await harness.runClefCommand("sess-1", "/clef provider ollama");
     assert.ok(toOllama.includes("Provider set to 'ollama'"));
@@ -384,11 +381,11 @@ describe("clef-guard plugin integration", () => {
     await harness.evaluate({ action: "shell", resources: ["npm test"], effect: "ask" });
     assert.equal(urls.at(-1), "https://ollama.com/v1/systemone");
 
-    const toOpenRouter = await harness.runClefCommand("sess-1", "/clef provider openrouter google/gemini-flash");
-    assert.ok(toOpenRouter.includes("model=google/gemini-flash"));
+    const toOpenRouter = await harness.runClefCommand("sess-1", "/clef provider openrouter cloudflare/clef-flash");
+    assert.ok(toOpenRouter.includes("model=cloudflare/clef-flash"));
     await harness.evaluate({ action: "shell", resources: ["npm test"], effect: "ask" });
-    assert.equal(urls.at(-1), "https://openrouter.ai/api/v1/chat/completions");
-    assert.equal(models.at(-1), "google/gemini-flash");
+    assert.equal(urls.at(-1), "https://openrouter.ai/api/v1/decisions");
+    assert.equal(models.at(-1), "cloudflare/clef-flash");
 
     const invalid = await harness.runClefCommand("sess-1", "/clef provider bogus");
     assert.ok(invalid.includes("Invalid provider"));

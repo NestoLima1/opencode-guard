@@ -2,7 +2,7 @@
 
 Este arquivo instrui **agentes de IA** (OpenCode, Claude Code, Codex, etc.) a instalar e configurar o plugin **`opencode-clef-guard`** na máquina do usuário que clonou este repositório.
 
-O `opencode-clef-guard` é um plugin de **Auto Mode** para o **OpenCode v2 (`>= 2.4.0`)** que avalia pedidos de permissão (`ask`) usando o modelo **Clef (`clef:27b`)** da Cloudflare via **Ollama Cloud** (`https://ollama.com/v1/systemone`) — ou, se o usuário preferir, **qualquer modelo do OpenRouter** (`https://openrouter.ai/api/v1/chat/completions`).
+O `opencode-clef-guard` é um plugin de **Auto Mode** para o **OpenCode v2 (`>= 2.4.0`)** que avalia pedidos de permissão (`ask`) usando o modelo **Clef (`clef:27b`)** da Cloudflare via **Ollama Cloud** (`https://ollama.com/v1/systemone`) — ou, se o usuário preferir, a **Decisions API do OpenRouter** (`https://openrouter.ai/api/v1/decisions`) com o modelo de decisão `cloudflare/clef`.
 
 ---
 
@@ -47,7 +47,7 @@ Pergunte ao usuário qual provedor ele quer usar como juiz:
 | Provedor | Opção `"provider"` | Chave | Onde gerar |
 | --- | --- | --- | --- |
 | Ollama Cloud + Clef *(padrão, recomendado)* | `"ollama"` (ou omitir) | `OLLAMA_API_KEY` | <https://ollama.com/settings/keys> |
-| OpenRouter (qualquer modelo de chat) | `"openrouter"` | `OPENROUTER_API_KEY` | <https://openrouter.ai/settings/keys> |
+| OpenRouter (Decisions API, `cloudflare/clef`) | `"openrouter"` | `OPENROUTER_API_KEY` | <https://openrouter.ai/settings/keys> |
 
 O plugin procura a chave automaticamente nesta ordem:
 1. `.env` na raiz deste repositório (recomendado)
@@ -69,7 +69,7 @@ Procedimento:
    # ou, para o OpenRouter:
    OPENROUTER_API_KEY=sua_chave_aqui
    ```
-   > **Nota sobre o modelo:** chamando `https://ollama.com/v1/systemone` diretamente (padrão), use `"model": "clef:27b"`. O alias `"clef:cloud"` só é usado se o endpoint apontar para um daemon local do Ollama. Com `"provider": "openrouter"`, use um slug de modelo do OpenRouter (padrão `"openai/gpt-4o-mini"`).
+   > **Nota sobre o modelo:** chamando `https://ollama.com/v1/systemone` diretamente (padrão), use `"model": "clef:27b"`. O alias `"clef:cloud"` só é usado se o endpoint apontar para um daemon local do Ollama. Com `"provider": "openrouter"`, use um **modelo de decisão** do OpenRouter (padrão `"cloudflare/clef"`, ou `"cloudflare/clef-flash"`); modelos de chat como `openai/gpt-4o-mini` não funcionam na Decisions API.
 
 ### 4. Registrar o plugin no OpenCode (`~/.config/opencode/opencode.jsonc`)
 
@@ -90,7 +90,7 @@ Procedimento:
 }
 ```
 
-   Se o usuário escolheu o OpenRouter, use `"provider": "openrouter"` e um slug do OpenRouter em `"model"` (ex.: `"openai/gpt-4o-mini"`).
+   Se o usuário escolheu o OpenRouter, use `"provider": "openrouter"` e um modelo de decisão em `"model"` (ex.: `"cloudflare/clef"`).
 
 3. **Atenção às regras `"permissions"`**:
    - O `clef-guard` **só avalia ações que caem em `"ask"`**. Ele respeita estritamente o que já está configurado como `"allow"` ou `"deny"`.
@@ -126,5 +126,5 @@ Informe ao usuário que ele já pode controlar o plugin ao vivo dentro de qualqu
 ## Troubleshooting Rápido
 
 - **Comando `/clef` não aparece no OpenCode:** confirme que `dist/index.js` existe (`npm run build`), que `"package"` em `~/.config/opencode/opencode.jsonc` aponta para o caminho absoluto da raiz do repo, e rode `opencode reload`.
-- **Tudo continua pedindo aprovação manual (`ask`):** rode `/clef status` no OpenCode. Se mostrar `MISSING` na API key ou `errors > 0`, o plugin entrou em modo *fail-safe* (`ask`) — verifique a chave no `.env` e a conectividade com o endpoint do provedor (`https://ollama.com/v1/systemone` ou `https://openrouter.ai/api/v1/chat/completions`). No OpenRouter, erros HTTP `402` indicam falta de créditos e `404` costuma indicar slug de modelo inválido.
+- **Tudo continua pedindo aprovação manual (`ask`):** rode `/clef status` no OpenCode. Se mostrar `MISSING` na API key ou `errors > 0`, o plugin entrou em modo *fail-safe* (`ask`) — verifique a chave no `.env` e a conectividade com o endpoint do provedor (`https://ollama.com/v1/systemone` ou `https://openrouter.ai/api/v1/decisions`). No OpenRouter, erros HTTP `402` indicam falta de créditos e `400`/`404` costumam indicar que o `model` não é um modelo de decisão (liste com `GET https://openrouter.ai/api/v1/models?output_modalities=decisions`).
 - **Quer ajustar o rigor ou padrões específicos:** o usuário pode configurar `mode`, `thresholds`, `extraAskPatterns`, `extraDenyPatterns`, `actions` e `ignoreActions` em `"options"` no `opencode.jsonc` (veja todas as opções no `README.md`).

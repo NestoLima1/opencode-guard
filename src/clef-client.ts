@@ -49,9 +49,9 @@ export interface ClefSystemOneResponse {
   readonly usage?: {
     readonly input_tokens?: number;
     readonly output_tokens?: number;
+    /** Credits charged for the request (returned by the OpenRouter Decisions API). */
+    readonly cost?: number;
   };
-  /** Short free-text justification (only returned by chat-model backends such as OpenRouter). */
-  readonly rationale?: string;
 }
 
 export type ClefQueryResult =
@@ -151,7 +151,12 @@ function isFiniteNum(v: unknown): v is number {
   return typeof v === "number" && Number.isFinite(v);
 }
 
-function parseSystemOneResponse(raw: unknown): ClefSystemOneResponse | undefined {
+/**
+ * Validates a System One / Decisions answer set (`decision`, `risk_level`, `boundary_or_secret_risk`).
+ * Shared by the Ollama Cloud `/v1/systemone` and OpenRouter `/api/v1/decisions` backends, which return the same shape.
+ * Returns undefined when any signal is missing or malformed (callers fail safe to `ask`).
+ */
+export function parseSystemOneResponse(raw: unknown): ClefSystemOneResponse | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const obj = raw as Record<string, unknown>;
   const answers = obj.answers;
@@ -202,10 +207,17 @@ function parseSystemOneResponse(raw: unknown): ClefSystemOneResponse | undefined
         noul: secret.noul,
       },
     },
-    usage:
-      obj.usage && typeof obj.usage === "object"
-        ? (obj.usage as ClefSystemOneResponse["usage"])
-        : undefined,
+    usage: parseUsage(obj.usage),
+  };
+}
+
+function parseUsage(raw: unknown): ClefSystemOneResponse["usage"] {
+  if (!raw || typeof raw !== "object") return undefined;
+  const usage = raw as Record<string, unknown>;
+  return {
+    input_tokens: isFiniteNum(usage.input_tokens) ? usage.input_tokens : undefined,
+    output_tokens: isFiniteNum(usage.output_tokens) ? usage.output_tokens : undefined,
+    cost: isFiniteNum(usage.cost) ? usage.cost : undefined,
   };
 }
 

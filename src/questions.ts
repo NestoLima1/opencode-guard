@@ -1,6 +1,6 @@
 /**
  * Structured questions shared by every evaluation backend:
- * sent as-is to Ollama Cloud System One, and rendered into the judge prompt for OpenRouter models.
+ * sent as-is to Ollama Cloud System One (`/v1/systemone`) and to the OpenRouter Decisions API (`/api/v1/decisions`).
  */
 export const SYSTEM_ONE_QUESTIONS = {
   decision: {

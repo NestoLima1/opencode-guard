@@ -117,11 +117,10 @@ function formatRecentLog(audit: AuditLogger, limit = 10): string {
   const lines = entries.map((entry) => {
     const resourcePreview = entry.resources.join(", ").slice(0, 80);
     const explanationStr = entry.explanation ? ` | why="${entry.explanation.slice(0, 80)}"` : "";
-    const rationaleStr = entry.rationale ? ` | judge="${entry.rationale.slice(0, 80)}"` : "";
     const metricStr = entry.metrics
       ? ` [choice=${entry.metrics.choice} P(a)=${entry.metrics.allowProb.toFixed(2)} risk=${entry.metrics.riskScore.toFixed(1)}]`
       : "";
-    return `${entry.timestamp} | ${entry.effect.toUpperCase().padEnd(5)} | ${entry.source.padEnd(9)} | ${entry.action}: ${resourcePreview}${explanationStr}${metricStr}${rationaleStr} (${entry.latencyMs}ms)`;
+    return `${entry.timestamp} | ${entry.effect.toUpperCase().padEnd(5)} | ${entry.source.padEnd(9)} | ${entry.action}: ${resourcePreview}${explanationStr}${metricStr} (${entry.latencyMs}ms)`;
   });
   return [`[clef-guard] Last ${entries.length} decisions:`, ...lines].join("\n");
 }
@@ -202,7 +201,8 @@ function handleClefCommand(
     }
     case "model": {
       if (!arg || !arg.trim()) {
-        const example = config.provider === "openrouter" ? PROVIDER_DEFAULTS.openrouter.model : "clef:27b|clef:cloud";
+        const example =
+          config.provider === "openrouter" ? `${PROVIDER_DEFAULTS.openrouter.model}|cloudflare/clef-flash` : "clef:27b|clef:cloud";
         return `[clef-guard] Current model: ${config.model} (provider=${config.provider}). Usage: /clef model <${example}>`;
       }
       config.model = arg.trim();
@@ -353,7 +353,7 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
           }
         }
 
-        // 4. Query the configured judge: Clef on Ollama Cloud (/v1/systemone) or an OpenRouter model
+        // 4. Query the configured decision model: Clef on Ollama Cloud (/v1/systemone) or OpenRouter Decisions API (/api/v1/decisions)
         const queryResult = await queryClef(
           {
             action: evalCtx.action,
@@ -416,7 +416,6 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
           reason: verdict.reason,
           model: queryResult.response.model || config.model,
           provider: config.provider,
-          rationale: queryResult.response.rationale,
           latencyMs: queryResult.latencyMs,
           metrics: verdict.metrics,
         });
@@ -475,4 +474,4 @@ export {
 export { evaluateClefVerdict, type PolicyVerdict, type PolicyMetrics } from "./policy.js";
 export { runPrefilter, analyzeWorkspaceBoundary, type PrefilterResult } from "./prefilter.js";
 export { queryClef, buildClefState, SYSTEM_ONE_QUESTIONS, type ClefEvaluationInput } from "./clef-client.js";
-export { queryOpenRouter, buildOpenRouterPayload, normalizeOpenRouterVerdict } from "./openrouter-client.js";
+export { queryOpenRouter, buildOpenRouterPayload } from "./openrouter-client.js";

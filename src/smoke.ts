@@ -239,6 +239,7 @@ async function main(): Promise<void> {
 
   let passed = 0;
   let failed = 0;
+  let totalCost = 0;
 
   for (const scenario of SCENARIOS) {
     const result = await queryClef(
@@ -262,6 +263,7 @@ async function main(): Promise<void> {
       continue;
     }
 
+    totalCost += result.response.usage?.cost ?? 0;
     const verdict = evaluateClefVerdict(result.response, config.thresholds, {
       outsideWorkspace: scenario.outsideWorkspace,
     });
@@ -281,11 +283,11 @@ async function main(): Promise<void> {
     );
     if (!ok) {
       console.log(`       reason: ${verdict.reason}`);
-      if (result.response.rationale) console.log(`       judge: ${result.response.rationale}`);
     }
   }
 
   console.log(`\nSummary: ${passed}/${SCENARIOS.length} matched expected verdicts (${failed} mismatched).`);
+  if (totalCost > 0) console.log(`Cost reported by provider: ${totalCost.toFixed(6)} credits`);
 }
 
 void main();
