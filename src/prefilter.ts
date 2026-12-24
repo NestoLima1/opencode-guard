@@ -123,10 +123,17 @@ export function isShellAction(action: string): boolean {
   return normalized === "shell" || normalized === "bash" || normalized === "command" || normalized === "exec";
 }
 
+/** Actions that change files, for which a path outside the workspace is a change outside it. */
+export function isEditAction(action: string): boolean {
+  return /^(?:edit|write|patch|apply_patch|multiedit)$/i.test(action.trim());
+}
+
 export function analyzeWorkspaceBoundary(
   action: string,
   resources: readonly string[],
   workspaceDir: string,
+  /** Other directories to treat as inside. */
+  extraRoots: readonly string[] = [],
 ): WorkspaceBoundaryAnalysis {
   if (!workspaceDir || isShellAction(action)) {
     return { outsideWorkspace: false, outsidePaths: [] };
@@ -148,11 +155,11 @@ export function analyzeWorkspaceBoundary(
     const resolved = path.isAbsolute(expanded)
       ? path.resolve(expanded)
       : path.resolve(normalizedWorkspace, expanded);
-    const relative = path.relative(normalizedWorkspace, resolved);
-
-    if (relative.startsWith("..") || path.isAbsolute(relative)) {
-      outsidePaths.push(trimmed);
-    }
+    const inside = [normalizedWorkspace, ...extraRoots].some((root) => {
+      const relative = path.relative(root, resolved);
+      return !relative.startsWith("..") && !path.isAbsolute(relative);
+    });
+    if (!inside) outsidePaths.push(trimmed);
   }
 
   return {
@@ -160,6 +167,16 @@ export function analyzeWorkspaceBoundary(
     outsidePaths,
   };
 }
+
+/** Rules that still prompt the user in `auto` mode; the judge handles the other "ask" rules there. */
+const FIXED_ASK_RULES: readonly PatternRule[] = [
+  ...FORCE_ASK_SHELL_RULES.filter((rule) => rule.id === "privilege-escalation"),
+  {
+    id: "guard-config",
+    regex: /\.config\/opencode(?:\/|$|[\s"'`;|&])/i,
+    reason: "Changing OpenCode or guard settings requires manual approval",
+  },
+];
 
 export function runPrefilter(
   action: string,
@@ -190,7 +207,8 @@ export function runPrefilter(
     }
 
     // 2. Force ask rules for sensitive paths / high-impact operations
-    const askRules = shell ? FORCE_ASK_SHELL_RULES : SENSITIVE_FILE_PATH_PATTERNS;
+    const askRules =
+      config.mode === "auto" ? FIXED_ASK_RULES : shell ? FORCE_ASK_SHELL_RULES : SENSITIVE_FILE_PATH_PATTERNS;
     for (const rule of askRules) {
       if (rule.regex.test(target)) {
         return { matched: true, effect: "ask", rule: rule.id, reason: rule.reason };

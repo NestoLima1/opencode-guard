@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export type GuardMode = "strict" | "balanced" | "permissive";
+export type GuardMode = "strict" | "balanced" | "permissive" | "auto";
 
 /**
  * Backend used to evaluate permissions. Both answer the same 3 typed questions with calibrated signals:
@@ -53,6 +53,8 @@ export interface ClefGuardConfig {
   explainCommands: boolean;
   /** Sends the (redacted) contents of script files a shell command runs, e.g. `bash deploy.sh`. */
   includeScriptContents: boolean;
+  /** `auto` mode: chat model that explains an action held twice. It never decides. `false` disables it. */
+  explainerModel: string | false;
   cacheTtlMs: number;
   auditLogPath: string | false;
   thresholds: Thresholds;
@@ -99,6 +101,16 @@ export const MODE_PRESETS: Record<GuardMode, Thresholds> = {
     minDenyConfidence: 0.65,
     minDenyRiskScore: 3.10,
   },
+  auto: {
+    minAllowProbability: 0.52,
+    minAllowConfidence: 0.15,
+    maxAllowRiskScore: 1.90,
+    maxSecretRisk: 0.40,
+    maxAllowDenyProbability: 0.10,
+    minDenyProbability: 0.80,
+    minDenyConfidence: 0.55,
+    minDenyRiskScore: 3.10,
+  },
 };
 
 export const DEFAULT_ENDPOINT = "https://ollama.com/v1/systemone";
@@ -109,6 +121,9 @@ export const DEFAULT_PROVIDER: ClefProvider = "ollama";
 export const OPENROUTER_DEFAULT_ENDPOINT = "https://openrouter.ai/api/v1/decisions";
 export const OPENROUTER_DEFAULT_MODEL = "cloudflare/clef";
 export const OPENROUTER_DEFAULT_API_KEY_ENV = "OPENROUTER_API_KEY";
+
+/** Default `explainerModel` with OpenRouter. */
+export const DEFAULT_EXPLAINER_MODEL = "anthropic/claude-haiku-5.5";
 
 export const PROVIDER_DEFAULTS: Record<ClefProvider, ProviderSettings> = {
   ollama: {
@@ -132,7 +147,7 @@ export const DEFAULT_CACHE_TTL_MS = 60_000;
 export const DEFAULT_AUDIT_LOG_PATH = "~/.config/opencode/clef-guard.audit.jsonl";
 
 export function isGuardMode(value: unknown): value is GuardMode {
-  return value === "strict" || value === "balanced" || value === "permissive";
+  return value === "strict" || value === "balanced" || value === "permissive" || value === "auto";
 }
 
 export function normalizeProvider(value: unknown): ClefProvider | undefined {
@@ -240,6 +255,11 @@ export function resolveConfig(
 
   const includeScriptContents = asBoolean(rawOptions.includeScriptContents) ?? true;
 
+  const explainerModel =
+    rawOptions.explainerModel === false
+      ? false
+      : (nonEmptyString(rawOptions.explainerModel) ?? (provider === "openrouter" ? DEFAULT_EXPLAINER_MODEL : false));
+
   let auditLogPath: string | false;
   if (rawOptions.auditLogPath === false) {
     auditLogPath = false;
@@ -269,6 +289,7 @@ export function resolveConfig(
     includeUserIntent,
     explainCommands,
     includeScriptContents,
+    explainerModel,
     cacheTtlMs,
     auditLogPath,
     thresholds,
