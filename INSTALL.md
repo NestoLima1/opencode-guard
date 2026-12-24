@@ -115,7 +115,7 @@ npm run smoke
 Informe ao usuário que ele já pode controlar o plugin ao vivo dentro de qualquer sessão do OpenCode com os comandos:
 
 - `/clef status` — verifica se o plugin está `ON`, o modo ativo, se a API key foi detectada e as estatísticas da sessão
-- `/clef strict` | `/clef balanced` | `/clef permissive` — alterna o rigor ao vivo (também aceita `/clef balance` ou `/clef mode <modo>`)
+- `/clef strict` | `/clef balanced` | `/clef permissive` | `/clef auto` — alterna o rigor ao vivo (também aceita `/clef balance` ou `/clef mode <modo>`)
 - `/clef explain on` / `/clef explain off` — ativa/desativa a instrução para o modelo explicar o que cada comando faz e por quê
 - `/clef provider <ollama|openrouter> [modelo]` — troca o provedor de avaliação ao vivo
 - `/clef on` / `/clef off` — liga ou pausa o Auto Mode sem reiniciar o OpenCode

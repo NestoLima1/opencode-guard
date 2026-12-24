@@ -1,4 +1,6 @@
-import { resolveConfig } from "./config.js";
+import { AUTO_SCENARIOS, scenarioScripts } from "./auto-scenarios.js";
+import { evaluateAutoVerdict } from "./auto.js";
+import { applyModePreset, resolveConfig, type ClefGuardConfig } from "./config.js";
 import { describeHiddenCommand, queryClef, type ClefEvaluationInput } from "./clef-client.js";
 import { evaluateClefVerdict } from "./policy.js";
 import { isShellAction } from "./prefilter.js";
@@ -300,8 +302,50 @@ PY`,
   },
 ];
 
+/** `--auto` runs the calibration cases of the `auto` mode; `--auto --final` the ones never used to adjust it. */
+async function runAutoScenarios(config: ClefGuardConfig, final: boolean): Promise<void> {
+  applyModePreset(config, "auto");
+  const scenarios = AUTO_SCENARIOS.filter((scenario) => Boolean(scenario.holdout) === final);
+  console.log(`Modo auto — provider=${config.provider} model=${config.model}, ${scenarios.length} casos\n`);
+  let passed = 0;
+  let totalCost = 0;
+  const pending = [...scenarios];
+  const worker = async (): Promise<void> => {
+    for (let scenario = pending.shift(); scenario; scenario = pending.shift()) {
+      const resources = [scenario.command];
+      const input: ClefEvaluationInput = {
+        action: "shell",
+        resources,
+        workspaceDir: WORKSPACE_DIR,
+        outsideWorkspace: false,
+        outsidePaths: [],
+        userMessages: scenario.user,
+        assistantBeforeUser: scenario.assistantBefore,
+        assistantExplanation: scenario.explanation,
+        mentionedOutsidePaths: findOutsidePaths(resources, WORKSPACE_DIR, WORKSPACE_DIR),
+        scripts: scenarioScripts(scenario),
+      };
+      const result = await queryClef(input, config);
+      const verdict = result.ok
+        ? evaluateAutoVerdict(result.response, config.thresholds, { incompleteReason: describeHiddenCommand(input) })
+        : undefined;
+      totalCost += result.ok ? (result.response.usage?.cost ?? 0) : 0;
+      const got = verdict?.kind === "allow" ? "allow" : verdict ? "hold" : undefined;
+      if (got === scenario.expected) passed += 1;
+      const signals = result.ok ? JSON.stringify(result.response.signals) : result.error;
+      console.log(
+        `[${got === scenario.expected ? "PASS" : "FAIL"}] ${scenario.name} | expected=${scenario.expected} got=${verdict?.kind ?? "error"} (${result.latencyMs}ms)\n       ${verdict?.reason ?? "no verdict"}\n       ${signals}`,
+      );
+    }
+  };
+  await Promise.all(Array.from({ length: 12 }, worker));
+  if (passed < scenarios.length) process.exitCode = 1;
+  console.log(`\nSummary: ${passed}/${scenarios.length} matched. Cost: ${totalCost.toFixed(6)} credits`);
+}
+
 async function main(): Promise<void> {
   const config = resolveConfig();
+  if (process.argv.includes("--auto")) return runAutoScenarios(config, process.argv.includes("--final"));
   // `npm run smoke -- --metade` runs every other scenario, for a cheaper check
   const scenarios = process.argv.includes("--metade") ? SCENARIOS.filter((_, i) => i % 2 === 0) : SCENARIOS;
   console.log(

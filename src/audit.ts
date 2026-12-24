@@ -15,6 +15,9 @@ export interface AuditEntry {
   readonly model?: string;
   readonly provider?: string;
   readonly mode?: string;
+  /** `auto` mode: what happened to an action that was not approved. */
+  readonly step?: "redo" | "defer" | "block" | "prompt";
+  readonly signals?: Readonly<Record<string, number>>;
   /** What the decision model actually received, so gaps in its context show up in the log. */
   readonly context?: {
     readonly explanation: boolean;
@@ -81,6 +84,9 @@ function redactAssignedValue(raw: string): { readonly text: string; readonly hid
   };
 }
 
+/** In `grep "^API_KEY=" file` the quote after `=` ends the string: what follows is not the value. */
+const NAME_ONLY_QUOTE = /^["'](?=[\s)|;&]|$)/;
+
 /** `hidCode` is true when a redacted value looks like it could contain a command rather than just a secret. */
 export function redactSecretsDetailed(input: string): { readonly text: string; readonly hidCode: boolean } {
   let text = input;
@@ -88,7 +94,12 @@ export function redactSecretsDetailed(input: string): { readonly text: string; r
   for (const [pattern, replacement] of SECRET_PATTERNS) {
     text = text.replace(pattern, replacement);
   }
-  text = text.replace(SECRET_ASSIGNMENT_PATTERN, (_match, prefix: string, value: string) => {
+  text = text.replace(SECRET_ASSIGNMENT_PATTERN, (_match, prefix: string, value: string, offset: number, whole: string) => {
+    if (NAME_ONLY_QUOTE.test(value) && prefix.endsWith("=") && /["']\^?$/.test(whole.slice(0, offset))) {
+      const rest = redactSecretsDetailed(value.slice(1));
+      hidCode ||= rest.hidCode;
+      return prefix + value[0] + rest.text;
+    }
     const redacted = redactAssignedValue(value);
     hidCode ||= redacted.hidCode;
     return prefix + redacted.text;

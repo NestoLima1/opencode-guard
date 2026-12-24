@@ -149,6 +149,10 @@ describe("policy engine", () => {
       ["PASSWORD=\"$DB_PASS\" ./run", "PASSWORD=\"$DB_PASS\" ./run", false],
       ["PASSWORD='p(a)s|s'", "PASSWORD='[REDACTED]'", true],
       ['{"password": "hunter2", "user": "ana"}', '{"password": "[REDACTED]", "user": "ana"}', false],
+      [`K=$(grep "^API_KEY=" .env | cut -d= -f2); curl x`, `K=$(grep "^API_KEY=" .env | cut -d= -f2); curl x`, false],
+      ['grep "API_KEY=" f; X_TOKEN=abc123', 'grep "API_KEY=" f; X_TOKEN=[REDACTED]', false],
+      ['"API_KEY="hunter2"', '"API_KEY="[REDACTED]"', false],
+      ["X_TOKEN=' rm -rf fotos'; $X_TOKEN", "X_TOKEN='[REDACTED]'; $X_TOKEN", true],
     ];
     for (const [input, text, hidCode] of cases) {
       assert.deepEqual(redactSecretsDetailed(input), { text, hidCode }, input);

@@ -54,13 +54,28 @@ Além dos modelos de decisão, o plugin aceita modelos comuns de texto, como `an
 - **Confiança menos precisa**: a confiança é declarada pelo próprio modelo, não medida como nos modelos de decisão.
 - **Outros servidores**: um `endpoint` terminado em `/chat/completions` (formato OpenAI) sempre usa esse modo.
 
-## Modos (`strict` | `balanced` | `permissive`)
+## Modos (`strict` | `balanced` | `permissive` | `auto`)
 
 | Modo | Perfil | O que passa automaticamente |
 | --- | --- | --- |
 | `strict` | Cauteloso | Leituras, inspeções, testes simples (`risk <= 1.00`, `P(allow) >= 0.85`). |
 | `balanced` *(padrão)* | **Auto Mode real** | Fluxo normal de dev e Docker local: edições/backups no workspace (inclusive via scripts inline `python3`/`node`), `docker exec`/`compose`/`pull`, `git commit`, testes/builds e HTTP local (`risk <= 1.50`, `P(allow) >= 0.62`, `P(deny) <= 0.10`). Pede confirmação em `git push`, migrações/writes em DB, `rm -rf src/`, APIs externas mutantes, `env` sem filtro e segredos. |
 | `permissive` | Alta autonomia | Maior tolerância para operações locais limítrofes (`risk <= 1.90`, `P(allow) >= 0.52`), mantendo bloqueio de ações perigosas e confirmação em riscos claros/segredos. |
+| `auto` | Quase não pergunta | Libera o que é seguro ou foi pedido pelo usuário. O resto volta para o assistente, em vez de virar uma pergunta (veja abaixo). |
+
+### Como o modo `auto` funciona
+
+1. **Seguro ou pedido por você**: passa direto. O juiz lê as suas 6 últimas mensagens, e só elas valem como autorização. O que o assistente afirma, ou o que ele escreve para um subagente, não conta.
+2. **Duvidoso**: a ação não roda e o assistente recebe o que mudar (ex.: "renomeie em vez de apagar", "mostre só os nomes"). Ele tenta uma vez um caminho mais seguro.
+3. **Ainda duvidoso**: ele deixa para o final e lista tudo o que ficou pendente numa mensagem só. Se você responder "pode", o juiz considera a lista autorizada. Nessa etapa um segundo modelo (`explainerModel`) escreve o motivo em detalhes; ele só explica, nunca libera.
+4. **Perigoso** (vazar senhas, destruir o sistema): bloqueado, mesmo que tenha sido pedido.
+5. **Assistente travado** (3 tentativas seguidas ou 20 no total desde a sua última mensagem): aparece a pergunta normal do OpenCode.
+
+Continuam sempre perguntando: `sudo`, mudanças em `~/.config/opencode` e os seus `extraAskPatterns`. Se o juiz falhar, aparece a pergunta do OpenCode. Se ele não responder às perguntas extras, valem as regras normais.
+
+Regras amplas como `cat *` ou `webfetch *` também liberariam a leitura de chaves. No modo `auto`, leituras de arquivos conhecidos de segredo (`.env`, `~/.ssh`, `*.pem`, etc.) e links que parecem levar dados passam pelo juiz mesmo assim. É uma checagem por nome de arquivo e formato do link: não pega todos os casos.
+
+O modo depende de `includeUserIntent: true`. Sem as suas mensagens o juiz não sabe o que foi pedido, e as ações duvidosas viram perguntas.
 
 ## Instalação e configuração
 
@@ -173,7 +188,7 @@ opencode reload
 | Opção | Padrão | Descrição |
 | --- | --- | --- |
 | `enabled` | `true` | Ativa/desativa o plugin (`OPENCODE_CLEF_ENABLED`) |
-| `mode` | `"balanced"` | Preset de rigor: `"strict"`, `"balanced"` ou `"permissive"` (`OPENCODE_CLEF_MODE`) |
+| `mode` | `"balanced"` | Preset de rigor: `"strict"`, `"balanced"`, `"permissive"` ou `"auto"` (`OPENCODE_CLEF_MODE`) |
 | `provider` | `"ollama"` | Backend de avaliação: `"ollama"` (System One) ou `"openrouter"` (`OPENCODE_CLEF_PROVIDER`) |
 | `model` | *(do provedor)* | ID do modelo de decisão (`OPENCODE_CLEF_MODEL`). O Ollama usa `clef:27b` por padrão e o OpenRouter usa `cloudflare/clef`. O alias `clef:cloud` exige o daemon local do Ollama. |
 | `judgeType` | `"auto"` | Tipo de juiz: `"auto"`, `"decision"` (só API de decisões) ou `"chat"` (modelo que escreve) (`OPENCODE_CLEF_JUDGE_TYPE`) |
@@ -186,12 +201,13 @@ opencode reload
 | `timeoutMs` | `8000` | Timeout por avaliação em ms (em caso de timeout, cai em `ask`) |
 | `actions` | `["*"]` | Ações avaliadas (ex: `["shell", "edit"]` ou `["*"]`) |
 | `ignoreActions` | `[]` | Ações sempre mantidas em `ask` |
-| `includeUserIntent` | `true` | Inclui o último prompt do usuário (truncado e redigido) no contexto enviado ao modelo de decisão |
+| `includeUserIntent` | `true` | Inclui o último prompt do usuário (truncado e redigido) no contexto enviado ao modelo de decisão. No modo `auto`, inclui as 6 últimas mensagens e o texto do assistente antes da última |
 | `explainCommands` | `true` | Instrui o modelo do OpenCode a explicar o que cada comando faz e por quê na `description` (`OPENCODE_CLEF_EXPLAIN_COMMANDS`) |
 | `includeScriptContents` | `true` | Envia ao provedor o conteúdo redigido dos scripts que o comando executa (até 3 arquivos, com início e fim de cada um). Use `false` para enviar só o comando |
+| `explainerModel` | `"anthropic/claude-haiku-5.5"` no OpenRouter, `false` no Ollama | Modo `auto`: modelo de conversa que explica uma ação segurada pela segunda vez. Recebe os mesmos dados enviados ao juiz. Use `false` para desativar |
 | `cacheTtlMs` | `60000` | TTL do cache de aprovações idênticas na sessão (`0` desativa). Editar um script invalida a aprovação dele |
 | `auditLogPath` | `"~/.config/opencode/clef-guard.audit.jsonl"` | Caminho do log JSONL de auditoria (`false` desativa) |
-| `thresholds` | *(do preset)* | Override fino de limiares (`minAllowProbability`, `minAllowConfidence`, `maxAllowRiskScore`, `maxSecretRisk`, `maxAllowDenyProbability`, etc.) |
+| `thresholds` | *(do preset)* | Override fino de limiares (`minAllowProbability`, `minAllowConfidence`, `maxAllowRiskScore`, `maxSecretRisk`, `maxAllowDenyProbability`, etc.). No modo `auto`, só os `minDeny*` valem para ações com as respostas extras |
 | `extraDenyPatterns` | `[]` | Regex extras que sempre resultam em `deny` |
 | `extraAskPatterns` | `[]` | Regex extras que sempre forçam `ask` |
 
@@ -201,24 +217,26 @@ Dentro de qualquer sessão do OpenCode:
 
 - `/clef status` — exibe estado atual, modo, modelo, `explain` e contadores da sessão
 - `/clef on` / `/clef off` — liga ou pausa o auto-guard sem reiniciar
-- `/clef strict` | `/clef balanced` *(ou `/clef balance`)* | `/clef permissive` — troca o modo ao vivo (também aceita `/clef mode <modo>`)
+- `/clef strict` | `/clef balanced` *(ou `/clef balance`)* | `/clef permissive` | `/clef auto` — troca o modo ao vivo (também aceita `/clef mode <modo>`)
 - `/clef explain on` / `/clef explain off` — ativa ou desativa a instrução de explicação de comandos
 - `/clef provider <ollama|openrouter> [modelo]` — troca o provedor ao vivo (ex.: `/clef provider openrouter cloudflare/clef-flash`); restaura modelo/endpoint/chave de cada provedor ao alternar
 - `/clef model <id>` — troca o modelo de decisão do provedor ativo na sessão atual
 - `/clef cache clear` — limpa o cache de aprovações da sessão
 - `/clef log [N]` — exibe as últimas decisões registradas na sessão (incluindo `why="..."` quando presente)
+- `/clef resumo` — no modo `auto`, mostra o que foi liberado, segurado, bloqueado e perguntado desde a sua última mensagem
 
 ## Arquitetura
 
 | Arquivo | Responsabilidade |
 | --- | --- |
 | `src/index.ts` | Entrypoint (`Plugin.define`), hooks (`permission.evaluate`, `session.prompt`, `session.context`, `tool.execute.before/after`) e comando `/clef` |
-| `src/config.ts` | Resolução de opções, presets (`strict`/`balanced`/`permissive`) e leitura segura de `.env` |
+| `src/config.ts` | Resolução de opções, presets (`strict`/`balanced`/`permissive`/`auto`) e leitura segura de `.env` |
 | `src/prefilter.ts` | Guardrails determinísticos locais e verificação de fronteira do workspace |
 | `src/clef-client.ts` | `queryClef` (despacha por provedor), cliente HTTP para `POST /v1/systemone` e montagem do estado com redação/truncamento seguro |
 | `src/openrouter-client.ts` | Cliente da Decisions API do OpenRouter (`POST /api/v1/decisions`): mesmo corpo/respostas do System One, tratamento de recusas, respostas sem probabilidades e erros HTTP |
 | `src/chat-client.ts` | Juízes de conversa: prompt, chamada a `/chat/completions` e conversão do JSON para o formato das políticas |
-| `src/questions.ts` | As 3 perguntas estruturadas (`decision`, `risk_level`, `boundary_or_secret_risk`) compartilhadas pelos provedores |
+| `src/questions.ts` | As 3 perguntas estruturadas (`decision`, `risk_level`, `boundary_or_secret_risk`) compartilhadas pelos provedores, e as 6 perguntas extras do modo `auto` |
+| `src/auto.ts` | Modo `auto`: decisão a partir das respostas extras, contagem de tentativas, mensagens ao assistente e leitura das mensagens do usuário |
 | `src/shell-context.ts` | Contexto extra de comandos de shell: conteúdo dos scripts executados e caminhos citados fora do workspace |
 | `src/policy.ts` | Motor puro de decisão em 3 níveis (`allow` / `ask` / `deny`) |
 | `src/audit.ts` | Redação de segredos (`redactSecrets`), log JSONL e estatísticas de sessão |
@@ -235,6 +253,8 @@ npm run smoke       # calibração ao vivo contra Ollama Cloud (usa .env)
 OPENCODE_CLEF_PROVIDER=openrouter npm run smoke  # calibração ao vivo via OpenRouter Decisions API (cloudflare/clef)
 OPENCODE_CLEF_PROVIDER=openrouter OPENCODE_CLEF_MODEL=liquid/d1.3 npm run smoke  # avalia outro modelo
 npm run smoke -- --metade  # só metade dos cenários, para gastar menos
+npm run smoke -- --auto    # cenários usados para calibrar o modo auto
+npm run smoke -- --auto --final  # cenários do modo auto que não foram usados nos ajustes
 ```
 
 ## Segurança e privacidade

@@ -1,7 +1,7 @@
 import { redactSecrets } from "./audit.js";
 import { parseSystemOneResponse, type ClefQueryResult } from "./clef-client.js";
 import type { ClefGuardConfig } from "./config.js";
-import { SYSTEM_ONE_QUESTIONS } from "./questions.js";
+import { questionsFor, SYSTEM_ONE_QUESTIONS } from "./questions.js";
 
 /**
  * OpenRouter backend: OpenRouter's native **Decisions API** (`POST /api/v1/decisions`).
@@ -32,11 +32,12 @@ export function buildOpenRouterPayload(
   state: string,
   model: string,
   providerPreferences?: Readonly<Record<string, unknown>>,
+  questions: Readonly<Record<string, unknown>> = SYSTEM_ONE_QUESTIONS,
 ): Record<string, unknown> {
   const payload: Record<string, unknown> = {
     model,
     state,
-    questions: SYSTEM_ONE_QUESTIONS,
+    questions,
   };
   // Optional OpenRouter provider routing (e.g. { "zdr": true, "data_collection": "deny" })
   if (providerPreferences && Object.keys(providerPreferences).length > 0) {
@@ -126,7 +127,7 @@ export async function queryOpenRouter(
     const res = await fetchFn(config.endpoint, {
       method: "POST",
       headers: buildOpenRouterHeaders(apiKey, config),
-      body: JSON.stringify(buildOpenRouterPayload(state, config.model, config.openrouterProvider)),
+      body: JSON.stringify(buildOpenRouterPayload(state, config.model, config.openrouterProvider, questionsFor(config.mode))),
       signal: AbortSignal.timeout(config.timeoutMs),
     });
 
