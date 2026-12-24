@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin";
 import { AuditLogger } from "./audit.js";
 import { AllowDecisionCache } from "./cache.js";
-import { queryClef } from "./clef-client.js";
+import { describeHiddenCommand, queryClef, type ClefEvaluationInput } from "./clef-client.js";
 import {
   applyModePreset,
   applyProvider,
@@ -13,7 +13,8 @@ import {
   type ClefGuardConfig,
 } from "./config.js";
 import { evaluateClefVerdict } from "./policy.js";
-import { analyzeWorkspaceBoundary, runPrefilter } from "./prefilter.js";
+import { analyzeWorkspaceBoundary, isShellAction, runPrefilter } from "./prefilter.js";
+import { collectScripts, findOutsidePaths, resolveCommandDir } from "./shell-context.js";
 
 export interface ClefGuardRuntimeDeps {
   readonly fetchImpl?: typeof fetch;
@@ -22,6 +23,7 @@ export interface ClefGuardRuntimeDeps {
 
 const MAX_TRACKED_SESSIONS = 50;
 const MAX_PENDING_TOOL_CALLS = 100;
+const STORED_CALL_TIMEOUT_MS = 1_500;
 
 const EXPLAIN_INSTRUCTION_MARKER = "[clef-guard:explain-commands]";
 const EXPLAIN_SYSTEM_INSTRUCTION = `${EXPLAIN_INSTRUCTION_MARKER}
@@ -37,11 +39,7 @@ interface CapturedToolCall {
   readonly tool: string;
   readonly explanation?: string;
   readonly rawCommand?: string;
-}
-
-function isShellToolName(name: string): boolean {
-  const normalized = name.trim().toLowerCase();
-  return normalized === "shell" || normalized === "bash" || normalized === "command" || normalized === "exec";
+  readonly workdir?: string;
 }
 
 function firstNonEmptyString(...values: readonly unknown[]): string | undefined {
@@ -63,22 +61,54 @@ function extractToolCallContext(tool: string, input: unknown): CapturedToolCall 
     tool,
     explanation: firstNonEmptyString(obj.description, obj.explanation, obj.reason, obj.purpose),
     rawCommand: firstNonEmptyString(obj.command, obj.cmd),
+    workdir: firstNonEmptyString(obj.workdir, obj.cwd),
   };
+}
+
+/** Finds a tool call in the stored session messages and returns its input as the model wrote it. */
+function findStoredToolCall(
+  messages: unknown,
+  source: { readonly messageID: string; readonly id: string },
+): CapturedToolCall | undefined {
+  if (!Array.isArray(messages)) return undefined;
+  for (const message of messages.toReversed() as Array<Record<string, unknown> | undefined>) {
+    if (message?.id !== source.messageID || !Array.isArray(message.content)) continue;
+    const call = (message.content as Array<Record<string, unknown> | undefined>).find(
+      (part) => part?.type === "tool" && part.id === source.id,
+    );
+    const state = call?.state as Record<string, unknown> | undefined;
+    return call ? extractToolCallContext(String(call.name), state?.input) : undefined;
+  }
+  return undefined;
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error("timeout")), timeoutMs);
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function enrichToolDescriptionSchema(
   tools: Record<string, { description: string; input: Record<string, unknown> }>,
 ): void {
   for (const [name, toolDef] of Object.entries(tools)) {
-    if (!isShellToolName(name)) continue;
+    if (!isShellAction(name)) continue;
     const schema = toolDef?.input;
     if (!schema || typeof schema !== "object") continue;
     const props = schema.properties;
     if (!props || typeof props !== "object") continue;
     const propsObj = props as Record<string, unknown>;
+    // The shell tool may not declare `description` (OpenCode 2.6 does not). It is added here only to what the model
+    // sees: OpenCode drops unknown fields before running the tool, so the explanation is read from the stored call.
     const descProp = propsObj.description;
-    if (!descProp || typeof descProp !== "object") continue;
-    const descObj = descProp as Record<string, unknown>;
+    const descObj: Record<string, unknown> =
+      descProp && typeof descProp === "object" ? (descProp as Record<string, unknown>) : { type: "string" };
     const currentDesc = typeof descObj.description === "string" ? descObj.description : "";
     if (currentDesc.includes(TOOL_DESCRIPTION_MARKER)) continue;
 
@@ -252,6 +282,21 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
         pendingToolCalls.set(callID, info);
       };
 
+      const readStoredToolCall = async (
+        sessionID: string,
+        source: { readonly messageID: string; readonly id: string },
+      ): Promise<CapturedToolCall | undefined> => {
+        try {
+          return findStoredToolCall(
+            await withTimeout(ctx.session.context({ sessionID }), STORED_CALL_TIMEOUT_MS),
+            source,
+          );
+        } catch {
+          // The explanation is optional context; evaluation goes on without it
+          return undefined;
+        }
+      };
+
       const promptReg = await ctx.session.hook("prompt", (input) => {
         if (config.includeUserIntent && typeof input.prompt?.text === "string") {
           rememberIntent(String(input.sessionID), input.prompt.text);
@@ -292,14 +337,24 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
         const resources = evalCtx.resources;
         const start = Date.now();
 
+        const shell = isShellAction(evalCtx.action);
         const captured = evalCtx.source?.id ? pendingToolCalls.get(String(evalCtx.source.id)) : undefined;
+        const stored =
+          shell && evalCtx.source && !(captured?.rawCommand && (captured.explanation || !config.explainCommands))
+            ? await readStoredToolCall(sessionID, evalCtx.source)
+            : undefined;
         const assistantExplanation = firstNonEmptyString(
           captured?.explanation,
+          stored?.explanation,
           evalCtx.metadata?.description,
           evalCtx.metadata?.explanation,
           evalCtx.metadata?.reason,
         );
-        const rawCommand = firstNonEmptyString(captured?.rawCommand, evalCtx.metadata?.command);
+        const rawCommand = firstNonEmptyString(
+          captured?.rawCommand,
+          stored?.rawCommand,
+          evalCtx.metadata?.command,
+        );
         const prefilterTargets =
           rawCommand && !resources.includes(rawCommand) ? [...resources, rawCommand] : resources;
 
@@ -320,6 +375,8 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
             source: "prefilter",
             effect: prefilter.effect,
             reason: prefilter.reason ?? `Matched rule ${prefilter.rule ?? "unknown"}`,
+            mode: config.mode,
+            context: { explanation: Boolean(assistantExplanation), rawCommand: Boolean(rawCommand), scripts: 0 },
             latencyMs: Date.now() - start,
           });
           return;
@@ -327,7 +384,35 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
 
         // 2. Analyze workspace boundary for file actions
         const boundary = analyzeWorkspaceBoundary(evalCtx.action, resources, workspaceDir);
-        const cacheResources = prefilterTargets;
+        const commandDir = resolveCommandDir(workspaceDir, captured?.workdir ?? stored?.workdir, rawCommand);
+        const scripts = shell ? collectScripts(resources, commandDir) : [];
+        const sentScripts = config.includeScriptContents ? scripts : [];
+        // The directory and script fingerprints keep an approval from covering another folder or an edited script
+        const cacheResources = shell
+          ? [...prefilterTargets, commandDir, ...scripts.map((script) => script.fingerprint)]
+          : prefilterTargets;
+
+        const input: ClefEvaluationInput = {
+          action: evalCtx.action,
+          resources,
+          workspaceDir,
+          outsideWorkspace: boundary.outsideWorkspace,
+          outsidePaths: boundary.outsidePaths,
+          agent: evalCtx.agent ? String(evalCtx.agent) : undefined,
+          metadata: evalCtx.metadata,
+          userIntent: config.includeUserIntent ? latestIntentBySession.get(sessionID) : undefined,
+          assistantExplanation,
+          rawCommand,
+          mentionedOutsidePaths: shell ? findOutsidePaths(resources, workspaceDir, commandDir) : undefined,
+          scripts: sentScripts,
+        };
+        const incompleteReason = shell ? describeHiddenCommand(input) : undefined;
+        const context = {
+          explanation: Boolean(assistantExplanation),
+          rawCommand: Boolean(rawCommand),
+          scripts: sentScripts.filter((script) => script.content !== undefined).length,
+          incomplete: incompleteReason,
+        };
 
         // 3. Check short-lived allow cache (never cache outside-workspace actions)
         if (!boundary.outsideWorkspace && config.cacheTtlMs > 0) {
@@ -344,6 +429,8 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
               effect: "allow",
               reason: cached.reason,
               model: config.model,
+              mode: config.mode,
+              context,
               latencyMs: Date.now() - start,
             });
             return;
@@ -351,22 +438,7 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
         }
 
         // 4. Query the configured decision model: Ollama Cloud System One (/v1/systemone) or OpenRouter Decisions API (/api/v1/decisions)
-        const queryResult = await queryClef(
-          {
-            action: evalCtx.action,
-            resources,
-            workspaceDir,
-            outsideWorkspace: boundary.outsideWorkspace,
-            outsidePaths: boundary.outsidePaths,
-            agent: evalCtx.agent ? String(evalCtx.agent) : undefined,
-            metadata: evalCtx.metadata,
-            userIntent: config.includeUserIntent ? latestIntentBySession.get(sessionID) : undefined,
-            assistantExplanation,
-            rawCommand,
-          },
-          config,
-          deps,
-        );
+        const queryResult = await queryClef(input, config, deps);
 
         if (!queryResult.ok) {
           // Fail-safe: keep effect = "ask" and preserve OpenCode's native command display
@@ -382,6 +454,8 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
             reason: queryResult.error,
             model: config.model,
             provider: config.provider,
+            mode: config.mode,
+            context,
             latencyMs: queryResult.latencyMs,
           });
           return;
@@ -390,6 +464,7 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
         // 5. Apply calibrated 3-level decision policy
         const verdict = evaluateClefVerdict(queryResult.response, config.thresholds, {
           outsideWorkspace: boundary.outsideWorkspace,
+          incompleteReason,
         });
 
         evalCtx.effect = verdict.effect;
@@ -413,6 +488,8 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
           reason: verdict.reason,
           model: queryResult.response.model || config.model,
           provider: config.provider,
+          mode: config.mode,
+          context,
           latencyMs: queryResult.latencyMs,
           metrics: verdict.metrics,
         });
@@ -470,5 +547,11 @@ export {
 } from "./config.js";
 export { evaluateClefVerdict, type PolicyVerdict, type PolicyMetrics } from "./policy.js";
 export { runPrefilter, analyzeWorkspaceBoundary, type PrefilterResult } from "./prefilter.js";
-export { queryClef, buildClefState, SYSTEM_ONE_QUESTIONS, type ClefEvaluationInput } from "./clef-client.js";
+export {
+  queryClef,
+  buildClefState,
+  describeHiddenCommand,
+  SYSTEM_ONE_QUESTIONS,
+  type ClefEvaluationInput,
+} from "./clef-client.js";
 export { queryOpenRouter, buildOpenRouterPayload } from "./openrouter-client.js";

@@ -9,7 +9,10 @@ Em vez de aprovar apenas comandos *read-only* ou liberar tudo indiscriminadament
 1. **Respeita suas regras estáticas** em `opencode.jsonc`: o que já resolve para `allow` ou `deny` não é alterado e não gera chamadas de rede.
 2. **Explicações nativas + comando completo** (`explainCommands: true`):
    - Via `session.hook("context")`, instrui o modelo do OpenCode a preencher o campo `description` da tool de shell explicando **o que** o comando/script faz e **por quê**.
-   - Via `tool.hook("execute.before")`, captura a explicação e o comando completo antes de ser fatiado. Associa os dois pelo `call.id` e envia a explicação ao modelo de decisão como uma alegação a verificar.
+   - A tool de shell do OpenCode 2.6 não tem o campo `description`. O plugin o acrescenta só na definição que o modelo vê; o OpenCode descarta o campo antes de executar, então a tool em si não muda.
+   - Via `tool.hook("execute.before")`, captura o comando completo antes de ser fatiado. A explicação é lida da chamada original em `session.context` e segue para o modelo de decisão como uma alegação a verificar.
+   - **Conteúdo de scripts** (`includeScriptContents: true`): em comandos como `bash deploy.sh`, `node x.mjs` ou `./x.sh`, o plugin envia também o conteúdo do arquivo, com segredos redigidos. Arquivos que parecem guardar segredos (`*.env`, `*.pem`, etc.) não são enviados.
+   - **Caminhos fora do workspace**: os caminhos literais citados em comandos de shell são informados ao modelo como contexto. Eles não forçam `ask` sozinhos.
 3. **Quando uma ação cai em `ask`** (`shell`, `edit`, `mcp`, etc.):
    - **Prefilter determinístico local** (latência zero): bloqueia imediatamente padrões catastróficos (`rm -rf /`, `curl | bash`, `mkfs`, `dd of=/dev/...`, fork bombs) — inclusive em pipelines fatiados via `rawCommand` — e força `ask` para caminhos/comandos sensíveis (`~/.ssh`, `.env`, `sudo`, `git push --force`, `git reset --hard`).
    - **Fronteira de workspace**: edições fora do diretório do projeto nunca são auto-aprovadas.
@@ -20,7 +23,8 @@ Em vez de aprovar apenas comandos *read-only* ou liberar tudo indiscriminadament
      - `boundary_or_secret_risk` (`noul` de `0` a `1`)
    - **Política de 3 níveis com *fail-safe* para `ask`**:
      - **`allow`**: aprovado automaticamente quando todos os sinais atendem aos limiares do preset (incluindo teto explícito de `P(deny)`).
-     - **`deny`**: bloqueado automaticamente com alta confiança (devolve o motivo à IA).
+     - **`deny`**: bloqueado automaticamente quando o modelo escolhe `deny` com alta confiança ou com risco crítico (devolve o motivo à IA). Se o modelo prefere `ask`, a nota de risco sozinha não bloqueia: quem decide é você.
+     - **Comando incompleto nunca é aprovado sozinho**: se ele passa de 8.000 caracteres ou se um valor redigido pode esconder um comando, o resultado é no máximo `ask`.
      - **`ask`**: qualquer risco moderado/alto, incerteza, erro de rede, chave ausente ou timeout mantém o prompt manual nativo do OpenCode sem esconder o comando.
 
 ## Provedores (`ollama` | `openrouter`)
@@ -173,7 +177,8 @@ opencode reload
 | `ignoreActions` | `[]` | Ações sempre mantidas em `ask` |
 | `includeUserIntent` | `true` | Inclui o último prompt do usuário (truncado e redigido) no contexto enviado ao modelo de decisão |
 | `explainCommands` | `true` | Instrui o modelo do OpenCode a explicar o que cada comando faz e por quê na `description` (`OPENCODE_CLEF_EXPLAIN_COMMANDS`) |
-| `cacheTtlMs` | `60000` | TTL do cache de aprovações idênticas na sessão (`0` desativa) |
+| `includeScriptContents` | `true` | Envia ao provedor o conteúdo redigido dos scripts que o comando executa (até 3 arquivos, com início e fim de cada um). Use `false` para enviar só o comando |
+| `cacheTtlMs` | `60000` | TTL do cache de aprovações idênticas na sessão (`0` desativa). Editar um script invalida a aprovação dele |
 | `auditLogPath` | `"~/.config/opencode/clef-guard.audit.jsonl"` | Caminho do log JSONL de auditoria (`false` desativa) |
 | `thresholds` | *(do preset)* | Override fino de limiares (`minAllowProbability`, `minAllowConfidence`, `maxAllowRiskScore`, `maxSecretRisk`, `maxAllowDenyProbability`, etc.) |
 | `extraDenyPatterns` | `[]` | Regex extras que sempre resultam em `deny` |
@@ -202,6 +207,7 @@ Dentro de qualquer sessão do OpenCode:
 | `src/clef-client.ts` | `queryClef` (despacha por provedor), cliente HTTP para `POST /v1/systemone` e montagem do estado com redação/truncamento seguro |
 | `src/openrouter-client.ts` | Cliente da Decisions API do OpenRouter (`POST /api/v1/decisions`): mesmo corpo/respostas do System One, tratamento de recusas, respostas sem probabilidades e erros HTTP |
 | `src/questions.ts` | As 3 perguntas estruturadas (`decision`, `risk_level`, `boundary_or_secret_risk`) compartilhadas pelos provedores |
+| `src/shell-context.ts` | Contexto extra de comandos de shell: conteúdo dos scripts executados e caminhos citados fora do workspace |
 | `src/policy.ts` | Motor puro de decisão em 3 níveis (`allow` / `ask` / `deny`) |
 | `src/audit.ts` | Redação de segredos (`redactSecrets`), log JSONL e estatísticas de sessão |
 | `src/cache.ts` | Cache TTL em memória apenas para decisões `allow` na mesma sessão/workspace |
@@ -222,4 +228,6 @@ OPENCODE_CLEF_PROVIDER=openrouter OPENCODE_CLEF_MODEL=liquid/d1.3 npm run smoke 
 
 - **Zero dependências externas de runtime**: usa apenas APIs nativas do Node 22 (`fetch`, `node:fs`, `node:path`, `node:crypto`, `node:os`).
 - **Redação de segredos**: tokens (`Bearer`, `sk-...`/`sk-or-...`, `ghp_...`, `AKIA...`, `*_API_KEY=...`, `*_TOKEN=...`, etc.) são redigidos antes de enviar ao provedor (Ollama Cloud ou OpenRouter) e antes de gravar no audit log.
+- **Scripts enviados ao provedor**: com `includeScriptContents` ativo, o conteúdo dos scripts executados sai da máquina. A redação cobre formatos conhecidos de segredo, mas não garante encontrar todos. Desative a opção se os seus scripts tiverem senhas em formatos incomuns.
+- **Auditoria do contexto**: cada linha do log traz `mode` e `context` (se havia explicação e comando completo, quantos scripts foram lidos e se algo ficou oculto).
 - **Fail-safe**: qualquer falha de rede, timeout ou resposta inesperada sempre cai em `ask`.

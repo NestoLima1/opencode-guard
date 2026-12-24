@@ -8,7 +8,12 @@ import { buildClefState, queryClef } from "../clef-client.js";
 
 describe("clef-client", () => {
   it("redacts secrets and caps payload size well below 64 KiB", () => {
-    const hugeMetadata = { diff: "x".repeat(50_000), token: "Bearer super_secret_token_12345" };
+    const hugeMetadata = {
+      token: "Bearer super_secret_token_12345",
+      password: "plain secret",
+      nested: { command: 'DB_PASSWORD="quoted-secret" ./run' },
+      diff: "x".repeat(50_000),
+    };
     const state = buildClefState({
       action: "shell",
       resources: ["OLLAMA_API_KEY=my-secret-value npm test"],
@@ -23,6 +28,8 @@ describe("clef-client", () => {
 
     assert.equal(state.includes("my-secret-value"), false);
     assert.equal(state.includes("super_secret_token_12345"), false);
+    assert.equal(state.includes("plain secret"), false);
+    assert.equal(state.includes("quoted-secret"), false);
     assert.equal(state.includes("sk-1234567890abcdef123456"), false);
     assert.equal(state.includes("another_secret_token_999"), false);
     assert.ok(state.includes("Assistant's stated purpose"));

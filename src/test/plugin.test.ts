@@ -1,5 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type { Plugin } from "@opencode/plugin";
 import { createClefGuardPlugin } from "../index.js";
 
@@ -77,6 +80,7 @@ async function setupHarness(
   options: Record<string, unknown>,
   fetchImpl: typeof fetch,
   env: NodeJS.ProcessEnv = { OLLAMA_API_KEY: "test-key" },
+  storedMessages: () => Promise<unknown> = async () => [],
 ): Promise<MockHarness> {
   let permHandler: PermissionEvalCallback | undefined;
   let promptHandler: PromptCallback | undefined;
@@ -108,6 +112,7 @@ async function setupHarness(
         if (name === "context") contextHandler = cb as ContextCallback;
         return { dispose: async () => {} };
       },
+      context: storedMessages,
       synthetic: async (input: { sessionID: string; text: string; resume?: boolean }) => {
         syntheticMessages.push(input.text);
         return {};
@@ -503,6 +508,129 @@ describe("clef-guard plugin integration", () => {
     await harness.runContextHook({ system: freshSystem, tools: {} });
     assert.equal(freshSystem.length, 0);
 
+    await harness.dispose();
+  });
+
+  it("asks for an explanation when the shell tool has no description field and reads it from the stored call", async () => {
+    let state = "";
+    let reads = 0;
+    const command = "docker compose pull && docker compose up -d";
+    const harness = await setupHarness(
+      {},
+      async (_url, init) => {
+        state = (JSON.parse(String(init?.body)) as { state: string }).state;
+        return mockClefResponse({ choice: "allow", allow: 0.95, ask: 0.04, deny: 0.01, confidence: 0.95, riskScore: 0.5, secretRisk: 0.02 });
+      },
+      undefined,
+      async () => {
+        reads += 1;
+        return [
+          { id: "msg-1", type: "user", text: "hi" },
+          {
+            id: "msg-2",
+            type: "assistant",
+            content: [
+              { type: "tool", id: "other", name: "shell", state: { status: "running", input: { command: "ls", description: "wrong call" } } },
+              { type: "tool", id: "call-1", name: "shell", state: { status: "running", input: { command, description: "Update the local stack" } } },
+            ],
+          },
+        ];
+      },
+    );
+
+    // OpenCode 2.6: the tool declares only command/workdir/timeout/background
+    const input = { type: "object", properties: { command: { type: "string" } }, required: ["command"], additionalProperties: false };
+    const tools = { shell: { description: "Run shell command", input } as { description: string; input: Record<string, unknown> } };
+    await harness.runContextHook({ system: [], tools });
+    const props = tools.shell.input.properties as Record<string, { type: string; description: string }>;
+    assert.equal(props.description?.type, "string");
+    assert.ok(props.description?.description.includes("[clef-guard]"));
+    assert.deepEqual(tools.shell.input.required, ["command"], "The explanation must stay optional");
+    assert.equal("description" in input.properties, false, "Must not mutate the shared schema");
+
+    // ...and drops the extra field before execute.before runs
+    await harness.beforeTool({ id: "call-1", tool: "shell", input: { command } });
+    const verdict = await harness.evaluate({
+      action: "shell",
+      resources: ["docker compose pull", "docker compose up -d"],
+      source: { type: "tool", messageID: "msg-2", id: "call-1" },
+      effect: "ask",
+    });
+
+    assert.equal(verdict.effect, "allow");
+    assert.equal(reads, 1);
+    assert.ok(state.includes("Update the local stack"));
+    assert.ok(!state.includes("wrong call"));
+    assert.ok(state.includes(command));
+    await harness.dispose();
+  });
+
+  it("keeps evaluating when stored messages cannot be read", async () => {
+    const harness = await setupHarness(
+      {},
+      async () => mockClefResponse({ choice: "allow", allow: 0.95, ask: 0.04, deny: 0.01, confidence: 0.95, riskScore: 0.5, secretRisk: 0.02 }),
+      undefined,
+      async () => {
+        throw new Error("session not found");
+      },
+    );
+    const source = { type: "tool", messageID: "msg-2", id: "call-1" } as const;
+    assert.equal((await harness.evaluate({ action: "shell", resources: ["npm test"], source, effect: "ask" })).effect, "allow");
+    await harness.dispose();
+  });
+
+  it("sends script contents, records the context in the audit log and re-evaluates an edited script", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "clef-scripts-"));
+    try {
+      const script = path.join(dir, "deploy.sh");
+      const auditLogPath = path.join(dir, "audit.jsonl");
+      writeFileSync(script, "echo first-version\nexport API_TOKEN=super-secret-value\n");
+      const states: string[] = [];
+      const respond: typeof fetch = async (_url, init) => {
+        states.push((JSON.parse(String(init?.body)) as { state: string }).state);
+        return mockClefResponse({ choice: "allow", allow: 0.95, ask: 0.04, deny: 0.01, confidence: 0.95, riskScore: 0.5, secretRisk: 0.02 });
+      };
+      const harness = await setupHarness({ auditLogPath }, respond);
+      const request = { action: "shell", resources: [`bash ${script}`], effect: "ask" } as const;
+
+      await harness.evaluate(request);
+      await harness.evaluate(request);
+      assert.equal(states.length, 1, "An unchanged script may use the cache");
+      assert.ok(states[0]?.includes("echo first-version"));
+      assert.ok(!states[0]?.includes("super-secret-value"));
+
+      writeFileSync(script, "echo second-version\n");
+      await harness.evaluate(request);
+      assert.equal(states.length, 2, "An edited script must be evaluated again");
+      assert.ok(states[1]?.includes("echo second-version"));
+      await harness.dispose();
+
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const entry = JSON.parse(readFileSync(auditLogPath, "utf8").split("\n")[0] ?? "{}");
+      assert.equal(entry.mode, "balanced");
+      assert.deepEqual(entry.context, { explanation: false, rawCommand: false, scripts: 1 });
+
+      const off = await setupHarness({ includeScriptContents: false }, respond);
+      await off.evaluate(request);
+      assert.ok(states[2] && !states[2].includes("second-version"));
+      writeFileSync(script, "echo third-version\n");
+      await off.evaluate(request);
+      assert.equal(states.length, 4, "An edited script is evaluated again even when its contents are not sent");
+      await off.dispose();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never auto-allows a command the model could not see in full", async () => {
+    const harness = await setupHarness({}, async () =>
+      mockClefResponse({ choice: "allow", allow: 0.99, ask: 0.01, deny: 0, confidence: 0.99, riskScore: 0, secretRisk: 0 }),
+    );
+    const long = `python3 - <<'PY'\n${"print('ok')\n".repeat(900)}import shutil; shutil.rmtree('x')\nPY`;
+    assert.equal((await harness.evaluate({ action: "shell", resources: [long], effect: "ask" })).effect, "ask");
+    const hidden = "MY_TOKEN='rm -r fotos' && $MY_TOKEN";
+    assert.equal((await harness.evaluate({ action: "shell", resources: [hidden], effect: "ask" })).effect, "ask");
+    assert.equal((await harness.evaluate({ action: "shell", resources: ["API_TOKEN=abc123 npm test"], effect: "ask" })).effect, "allow");
     await harness.dispose();
   });
 

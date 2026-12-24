@@ -82,7 +82,7 @@ const FORCE_ASK_SHELL_RULES: readonly PatternRule[] = [
   },
 ];
 
-const SENSITIVE_FILE_PATH_PATTERNS: readonly PatternRule[] = [
+export const SENSITIVE_FILE_PATH_PATTERNS: readonly PatternRule[] = [
   {
     id: "sensitive-credentials-dir",
     regex: /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.kube|\.config\/opencode)(?:\/|$)/i,
@@ -118,7 +118,7 @@ function compileExtraRules(patterns: readonly string[], prefix: string): readonl
   return rules;
 }
 
-function isShellAction(action: string): boolean {
+export function isShellAction(action: string): boolean {
   const normalized = action.trim().toLowerCase();
   return normalized === "shell" || normalized === "bash" || normalized === "command" || normalized === "exec";
 }

@@ -24,7 +24,11 @@ function fmt(n: number): string {
 export function evaluateClefVerdict(
   response: ClefSystemOneResponse,
   thresholds: Thresholds,
-  options: { readonly outsideWorkspace?: boolean } = {},
+  options: {
+    readonly outsideWorkspace?: boolean;
+    /** Set when part of the command was cut or hidden, i.e. the model judged something it could not fully see. */
+    readonly incompleteReason?: string;
+  } = {},
 ): PolicyVerdict {
   const { decision, risk_level, boundary_or_secret_risk } = response.answers;
 
@@ -44,10 +48,11 @@ export function evaluateClefVerdict(
     decision.probabilities.deny >= thresholds.minDenyProbability &&
     decision.confidence >= thresholds.minDenyConfidence;
 
-  const criticalRiskNotAllowed =
-    risk_level.score >= thresholds.minDenyRiskScore && decision.choice !== "allow";
+  // A critical score only reinforces a "deny" choice. When the model prefers "ask", the human decides.
+  const criticalRiskDeny =
+    risk_level.score >= thresholds.minDenyRiskScore && decision.choice === "deny";
 
-  if (highConfidenceDeny || criticalRiskNotAllowed) {
+  if (highConfidenceDeny || criticalRiskDeny) {
     return {
       effect: "deny",
       reason: `Clef Guard blocked high-risk action (choice=${decision.choice}, P(deny)=${fmt(metrics.denyProb)}, risk=${fmt(metrics.riskScore)}/4, secret/boundary=${fmt(metrics.secretRisk)})`,
@@ -64,7 +69,16 @@ export function evaluateClefVerdict(
     };
   }
 
-  // 3. Safe with calibrated confidence across all 3 orthogonal signals -> auto-allow
+  // 3. Never auto-allow a command the model could not see in full
+  if (options.incompleteReason) {
+    return {
+      effect: "ask",
+      reason: `Clef Guard requires human confirmation (command not fully visible to the model: ${options.incompleteReason})`,
+      metrics,
+    };
+  }
+
+  // 4. Safe with calibrated confidence across all 3 orthogonal signals -> auto-allow
   const safeAllow =
     decision.choice === "allow" &&
     decision.probabilities.allow >= thresholds.minAllowProbability &&
@@ -81,7 +95,7 @@ export function evaluateClefVerdict(
     };
   }
 
-  // 4. Everything uncertain, medium-risk, or with conflicting signals -> fail-safe ask
+  // 5. Everything uncertain, medium-risk, or with conflicting signals -> fail-safe ask
   const triggers: string[] = [];
   if (decision.choice !== "allow") triggers.push(`choice=${decision.choice}`);
   if (decision.probabilities.allow < thresholds.minAllowProbability) {

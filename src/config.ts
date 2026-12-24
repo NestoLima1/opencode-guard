@@ -42,6 +42,8 @@ export interface ClefGuardConfig {
   ignoreActions: readonly string[];
   includeUserIntent: boolean;
   explainCommands: boolean;
+  /** Sends the (redacted) contents of script files a shell command runs, e.g. `bash deploy.sh`. */
+  includeScriptContents: boolean;
   cacheTtlMs: number;
   auditLogPath: string | false;
   thresholds: Thresholds;
@@ -224,6 +226,8 @@ export function resolveConfig(
   const explainCommands =
     asBoolean(env.OPENCODE_CLEF_EXPLAIN_COMMANDS) ?? asBoolean(rawOptions.explainCommands) ?? true;
 
+  const includeScriptContents = asBoolean(rawOptions.includeScriptContents) ?? true;
+
   let auditLogPath: string | false;
   if (rawOptions.auditLogPath === false) {
     auditLogPath = false;
@@ -251,6 +255,7 @@ export function resolveConfig(
     ignoreActions,
     includeUserIntent,
     explainCommands,
+    includeScriptContents,
     cacheTtlMs,
     auditLogPath,
     thresholds,

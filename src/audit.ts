@@ -14,6 +14,14 @@ export interface AuditEntry {
   readonly reason: string;
   readonly model?: string;
   readonly provider?: string;
+  readonly mode?: string;
+  /** What the decision model actually received, so gaps in its context show up in the log. */
+  readonly context?: {
+    readonly explanation: boolean;
+    readonly rawCommand: boolean;
+    readonly scripts: number;
+    readonly incomplete?: string;
+  };
   readonly latencyMs: number;
   readonly metrics?: {
     readonly choice: string;
@@ -45,19 +53,51 @@ const SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\b(xox[baprs]-[A-Za-z0-9-]{10,})\b/g, "[REDACTED_TOKEN]"],
   [/\b(AKIA[0-9A-Z]{16})\b/g, "[REDACTED_AWS_KEY]"],
   [/\b(AIza[0-9A-Za-z_-]{30,})\b/g, "[REDACTED_GOOGLE_KEY]"],
-  [
-    // Also covers prefixed names such as OLLAMA_API_KEY, OPENROUTER_API_KEY or GITHUB_TOKEN
-    /(\b[A-Z0-9_]*(?:API_KEY|SECRET|PASSWORD|PASSWD|TOKEN|PRIVATE_KEY)\s*[=:]\s*["']?)([^\s"'`;]+)/gi,
-    "$1[REDACTED]",
-  ],
 ];
 
-export function redactSecrets(input: string): string {
-  let out = input;
+export const SECRET_NAME_PATTERN = /(?:API_KEY|SECRET|PASSWORD|PASSWD|TOKEN|PRIVATE_KEY)$/i;
+
+// Also covers prefixed names such as OLLAMA_API_KEY or GITHUB_TOKEN, and quoted JSON keys ("password": "...")
+const SECRET_ASSIGNMENT_PATTERN =
+  /(\b[A-Z0-9_]*(?:API_KEY|SECRET|PASSWORD|PASSWD|TOKEN|PRIVATE_KEY)["']?\s*[=:]\s*)("[^"\n]*"?|'[^'\n]*'?|[^\s"'`;]+)/gi;
+const VARIABLE_REFERENCE = /^\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})$/;
+
+/**
+ * Redacts only the literal part of an assigned value. Whatever the shell would execute
+ * (`TOKEN=$(cmd)`, `TOKEN=x|cmd`) stays visible, otherwise a secret-looking name could hide a command.
+ */
+function redactAssignedValue(raw: string): { readonly text: string; readonly hidCode: boolean } {
+  const quote = raw[0] === '"' || raw[0] === "'" ? raw[0] : "";
+  const closing = quote && raw.length > 1 && raw.endsWith(quote) ? quote : "";
+  const inner = raw.slice(quote.length, raw.length - closing.length);
+  const activeAt =
+    quote === "'" ? -1 : inner.search(quote === '"' ? /`|\$\(/ : /`|\$\(|[|&<>()]/);
+  const literal = activeAt < 0 ? inner : inner.slice(0, activeAt);
+  const active = activeAt < 0 ? "" : inner.slice(activeAt);
+  if (literal === "" || VARIABLE_REFERENCE.test(literal)) return { text: raw, hidCode: false };
+  return {
+    text: `${quote}[REDACTED]${active}${closing}`,
+    hidCode: /[\s`|&<>;]|\$[({]/.test(literal),
+  };
+}
+
+/** `hidCode` is true when a redacted value looks like it could contain a command rather than just a secret. */
+export function redactSecretsDetailed(input: string): { readonly text: string; readonly hidCode: boolean } {
+  let text = input;
+  let hidCode = false;
   for (const [pattern, replacement] of SECRET_PATTERNS) {
-    out = out.replace(pattern, replacement);
+    text = text.replace(pattern, replacement);
   }
-  return out;
+  text = text.replace(SECRET_ASSIGNMENT_PATTERN, (_match, prefix: string, value: string) => {
+    const redacted = redactAssignedValue(value);
+    hidCode ||= redacted.hidCode;
+    return prefix + redacted.text;
+  });
+  return { text, hidCode };
+}
+
+export function redactSecrets(input: string): string {
+  return redactSecretsDetailed(input).text;
 }
 
 export class AuditLogger {
