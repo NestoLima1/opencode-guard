@@ -10,6 +10,7 @@ import {
   resolveApiKey,
   resolveConfig,
   shouldEvaluateAction,
+  usesChatJudge,
   type ClefGuardConfig,
 } from "./config.js";
 import { evaluateClefVerdict } from "./policy.js";
@@ -129,7 +130,7 @@ function formatStatus(config: ClefGuardConfig, audit: AuditLogger, env?: NodeJS.
   const stats = audit.getStats();
   const hasKey = Boolean(resolveApiKey(config, env));
   return [
-    `[clef-guard] status=${config.enabled ? "ON" : "OFF"} | mode=${config.mode} | provider=${config.provider} | model=${config.model} | explain=${config.explainCommands ? "ON" : "OFF"}`,
+    `[clef-guard] status=${config.enabled ? "ON" : "OFF"} | mode=${config.mode} | provider=${config.provider} | model=${config.model} | judge=${usesChatJudge(config) ? "chat" : config.judgeType} | explain=${config.explainCommands ? "ON" : "OFF"}`,
     `Endpoint: ${config.endpoint}`,
     `API key (${config.apiKeyEnv}): ${hasKey ? "configured" : "MISSING (fail-safe -> ask)"}`,
     `Stats: total=${stats.total} allow=${stats.allowed} ask=${stats.asked} deny=${stats.denied} | prefilter=${stats.prefilterHits} cache=${stats.cacheHits} clef=${stats.clefCalls} errors=${stats.errors} avgLatency=${stats.avgClefLatencyMs}ms`,
@@ -543,6 +544,7 @@ export {
   type ClefGuardConfig,
   type ClefProvider,
   type GuardMode,
+  type JudgeType,
   type Thresholds,
 } from "./config.js";
 export { evaluateClefVerdict, type PolicyVerdict, type PolicyMetrics } from "./policy.js";

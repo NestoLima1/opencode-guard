@@ -12,6 +12,12 @@ export type GuardMode = "strict" | "balanced" | "permissive";
  */
 export type ClefProvider = "ollama" | "openrouter";
 
+/**
+ * How the judge answers: `decision` models return typed probabilities, `chat` models write a JSON verdict.
+ * `auto` tries the decisions API and switches to chat when it does not know the model.
+ */
+export type JudgeType = "auto" | "decision" | "chat";
+
 export interface ProviderSettings {
   readonly model: string;
   readonly endpoint: string;
@@ -36,6 +42,9 @@ export interface ClefGuardConfig {
   model: string;
   endpoint: string;
   apiKeyEnv: string;
+  judgeType: JudgeType;
+  /** `provider:model` found to be a chat model in `auto`, so later evaluations skip the decisions API. */
+  detectedChatJudge?: string;
   envFile?: string;
   timeoutMs: number;
   actions: readonly string[];
@@ -214,6 +223,9 @@ export function resolveConfig(
       ? expandHomePath(rawOptions.envFile.trim())
       : undefined;
 
+  const judgeCandidate = env.OPENCODE_CLEF_JUDGE_TYPE ?? rawOptions.judgeType;
+  const judgeType: JudgeType = judgeCandidate === "decision" || judgeCandidate === "chat" ? judgeCandidate : "auto";
+
   const timeoutCandidate = asFiniteNumber(env.OPENCODE_CLEF_TIMEOUT_MS) ?? asFiniteNumber(rawOptions.timeoutMs);
   const timeoutMs = timeoutCandidate !== undefined && timeoutCandidate >= 500 ? timeoutCandidate : DEFAULT_TIMEOUT_MS;
 
@@ -249,6 +261,7 @@ export function resolveConfig(
     model,
     endpoint,
     apiKeyEnv,
+    judgeType,
     envFile,
     timeoutMs,
     actions,
@@ -266,6 +279,14 @@ export function resolveConfig(
     openrouterProvider: asPlainObject(rawOptions.openrouterProvider),
     providerProfiles,
   };
+}
+
+export function usesChatJudge(config: ClefGuardConfig): boolean {
+  if (config.judgeType !== "auto") return config.judgeType === "chat";
+  return (
+    config.endpoint.endsWith("/chat/completions") ||
+    config.detectedChatJudge === `${config.provider}:${config.model}`
+  );
 }
 
 export function applyModePreset(config: ClefGuardConfig, mode: GuardMode): void {

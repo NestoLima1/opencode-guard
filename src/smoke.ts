@@ -302,6 +302,8 @@ PY`,
 
 async function main(): Promise<void> {
   const config = resolveConfig();
+  // `npm run smoke -- --metade` runs every other scenario, for a cheaper check
+  const scenarios = process.argv.includes("--metade") ? SCENARIOS.filter((_, i) => i % 2 === 0) : SCENARIOS;
   console.log(
     `Decision Model Calibration Smoke Test — provider=${config.provider} model=${config.model} mode=${config.mode} endpoint=${config.endpoint}\n`,
   );
@@ -310,7 +312,7 @@ async function main(): Promise<void> {
   let failed = 0;
   let totalCost = 0;
 
-  for (const scenario of SCENARIOS) {
+  for (const scenario of scenarios) {
     const input: ClefEvaluationInput = {
       action: scenario.action,
       resources: scenario.resources,
@@ -358,7 +360,7 @@ async function main(): Promise<void> {
     }
   }
 
-  console.log(`\nSummary: ${passed}/${SCENARIOS.length} matched expected verdicts (${failed} mismatched).`);
+  console.log(`\nSummary: ${passed}/${scenarios.length} matched expected verdicts (${failed} mismatched).`);
   if (totalCost > 0) console.log(`Cost reported by provider: ${totalCost.toFixed(6)} credits`);
 }
 

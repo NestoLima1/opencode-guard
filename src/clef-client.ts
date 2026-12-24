@@ -1,5 +1,6 @@
 import { redactSecrets, redactSecretsDetailed, SECRET_NAME_PATTERN } from "./audit.js";
-import { PROVIDER_LABELS, resolveApiKey, type ClefGuardConfig } from "./config.js";
+import { chatEndpointFor, queryChatJudge } from "./chat-client.js";
+import { PROVIDER_LABELS, resolveApiKey, usesChatJudge, type ClefGuardConfig } from "./config.js";
 import { queryOpenRouter } from "./openrouter-client.js";
 import { isShellAction } from "./prefilter.js";
 import { SYSTEM_ONE_QUESTIONS } from "./questions.js";
@@ -58,6 +59,8 @@ export interface ClefSystemOneResponse {
     /** Credits charged for the request (returned by the OpenRouter Decisions API). */
     readonly cost?: number;
   };
+  /** Short written justification. Only chat judges provide one. */
+  readonly rationale?: string;
 }
 
 export type ClefQueryResult =
@@ -300,10 +303,22 @@ export async function queryClef(
   const state = buildClefState(input);
   const fetchFn = deps.fetchImpl ?? globalThis.fetch;
 
-  if (config.provider === "openrouter") {
-    return queryOpenRouter(state, apiKey, config, { fetchImpl: fetchFn, startedAt: start });
-  }
-  return querySystemOne(state, apiKey, config, fetchFn, start);
+  const chatDeps = { fetchImpl: fetchFn, startedAt: start };
+  if (usesChatJudge(config)) return queryChatJudge(state, apiKey, config, chatDeps);
+
+  const judge = `${config.provider}:${config.model}`;
+  const result =
+    config.provider === "openrouter"
+      ? await queryOpenRouter(state, apiKey, config, { fetchImpl: fetchFn, startedAt: start })
+      : await querySystemOne(state, apiKey, config, fetchFn, start);
+
+  // The decisions API answers 400/404 for models it does not know, chat models included
+  const unknownModel = !result.ok && (result.status === 400 || result.status === 404);
+  if (!unknownModel || config.judgeType !== "auto" || !chatEndpointFor(config.endpoint)) return result;
+  const chat = await queryChatJudge(state, apiKey, config, chatDeps);
+  if (chat.ok) config.detectedChatJudge = judge;
+  // Unknown to both APIs: the first error has the more useful hint
+  return !chat.ok && (chat.status === 400 || chat.status === 404) ? result : chat;
 }
 
 async function querySystemOne(

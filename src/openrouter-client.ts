@@ -97,7 +97,7 @@ function httpErrorHint(status: number, model: string): string {
 }
 
 /** Reads the OpenRouter error body (`{"error":{"code","message"}}`), falling back to raw text. */
-async function readErrorMessage(res: Response): Promise<string> {
+export async function readErrorMessage(res: Response): Promise<string> {
   let text = "";
   try {
     text = await res.text();

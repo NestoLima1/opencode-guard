@@ -44,6 +44,16 @@ Detalhes do provedor `openrouter`:
 - **Atribuição opcional**: os headers `HTTP-Referer`/`X-OpenRouter-Title` do OpenRouter só são enviados se você configurar `openrouterSiteUrl`/`openrouterAppName`.
 - **Custo**: o `usage.cost` devolvido pelo OpenRouter aparece no resumo do `npm run smoke`.
 
+## Juízes que escrevem (modelos de conversa)
+
+Além dos modelos de decisão, o plugin aceita modelos comuns de texto, como `anthropic/claude-haiku-5.5`. Basta usar o ID em `model`, em `/clef model <id>` ou em `./setup.sh modelo <id>`.
+
+- **Detecção automática** (`judgeType: "auto"`): o plugin tenta a API de decisões. Se ela não conhece o modelo (HTTP 400/404), ele usa `/chat/completions` do mesmo provedor e lembra disso até o plugin recarregar.
+- **Mesmos critérios e limiares**: o modelo recebe o mesmo estado e responde com um JSON curto. JSON inválido, incompleto ou cortado → `ask`.
+- **Motivo por escrito**: a justificativa do juiz vai para o log e, em um bloqueio, para a IA, que pode tentar um caminho mais seguro.
+- **Confiança menos precisa**: a confiança é declarada pelo próprio modelo, não medida como nos modelos de decisão.
+- **Outros servidores**: um `endpoint` terminado em `/chat/completions` (formato OpenAI) sempre usa esse modo.
+
 ## Modos (`strict` | `balanced` | `permissive`)
 
 | Modo | Perfil | O que passa automaticamente |
@@ -166,6 +176,7 @@ opencode reload
 | `mode` | `"balanced"` | Preset de rigor: `"strict"`, `"balanced"` ou `"permissive"` (`OPENCODE_CLEF_MODE`) |
 | `provider` | `"ollama"` | Backend de avaliação: `"ollama"` (System One) ou `"openrouter"` (`OPENCODE_CLEF_PROVIDER`) |
 | `model` | *(do provedor)* | ID do modelo de decisão (`OPENCODE_CLEF_MODEL`). O Ollama usa `clef:27b` por padrão e o OpenRouter usa `cloudflare/clef`. O alias `clef:cloud` exige o daemon local do Ollama. |
+| `judgeType` | `"auto"` | Tipo de juiz: `"auto"`, `"decision"` (só API de decisões) ou `"chat"` (modelo que escreve) (`OPENCODE_CLEF_JUDGE_TYPE`) |
 | `endpoint` | *(do provedor)* | `ollama`: `"https://ollama.com/v1/systemone"`. `openrouter`: `"https://openrouter.ai/api/v1/decisions"` (ou `.../api/v1/systemone`) (`OPENCODE_CLEF_ENDPOINT`) |
 | `apiKeyEnv` | *(do provedor)* | Variável com a chave: `"OLLAMA_API_KEY"` ou `"OPENROUTER_API_KEY"` (`OPENCODE_CLEF_API_KEY` sobrescreve qualquer uma) |
 | `openrouterSiteUrl` | — | Opcional: enviado como `HTTP-Referer` (atribuição no OpenRouter) |
@@ -206,6 +217,7 @@ Dentro de qualquer sessão do OpenCode:
 | `src/prefilter.ts` | Guardrails determinísticos locais e verificação de fronteira do workspace |
 | `src/clef-client.ts` | `queryClef` (despacha por provedor), cliente HTTP para `POST /v1/systemone` e montagem do estado com redação/truncamento seguro |
 | `src/openrouter-client.ts` | Cliente da Decisions API do OpenRouter (`POST /api/v1/decisions`): mesmo corpo/respostas do System One, tratamento de recusas, respostas sem probabilidades e erros HTTP |
+| `src/chat-client.ts` | Juízes de conversa: prompt, chamada a `/chat/completions` e conversão do JSON para o formato das políticas |
 | `src/questions.ts` | As 3 perguntas estruturadas (`decision`, `risk_level`, `boundary_or_secret_risk`) compartilhadas pelos provedores |
 | `src/shell-context.ts` | Contexto extra de comandos de shell: conteúdo dos scripts executados e caminhos citados fora do workspace |
 | `src/policy.ts` | Motor puro de decisão em 3 níveis (`allow` / `ask` / `deny`) |
@@ -222,6 +234,7 @@ npm test            # compila e executa os testes unitários/integração (node:
 npm run smoke       # calibração ao vivo contra Ollama Cloud (usa .env)
 OPENCODE_CLEF_PROVIDER=openrouter npm run smoke  # calibração ao vivo via OpenRouter Decisions API (cloudflare/clef)
 OPENCODE_CLEF_PROVIDER=openrouter OPENCODE_CLEF_MODEL=liquid/d1.3 npm run smoke  # avalia outro modelo
+npm run smoke -- --metade  # só metade dos cenários, para gastar menos
 ```
 
 ## Segurança e privacidade

@@ -189,6 +189,7 @@ Como usar (dentro da pasta do plugin):
 Modelos de decisão
   OpenRouter   organização/modelo (opção 4 para consultar o catálogo)
   Ollama       nome:tag ou ollama ID (compatível com System One)
+  Modelos de conversa também servem (ex.: anthropic/claude-haiku-5.5)
   Enter mantém a escolha atual. Na primeira instalação o padrão é clef:27b.
 
 Instalação anterior
