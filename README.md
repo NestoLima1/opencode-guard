@@ -1,6 +1,6 @@
 # opencode-clef-guard
 
-ATENÇÃO: Este programa foi desenvolvido inteiramente por Inteligência Artifical (IA) para fins utilitários. Use por sua conta e risco.
+ATENÇÃO: Este programa foi desenvolvido inteiramente por Inteligência Artificial (IA) para fins utilitários. Use por sua conta e risco.
 
 Plugin para **OpenCode v2** (`@opencode/plugin@^2.4.0`) que avalia pedidos de permissão com um **modelo de decisão**. Você pode escolher um modelo compatível com o System One do Ollama Cloud ou com a [Decisions API do OpenRouter](https://openrouter.ai/docs/guides/features/decisions). O padrão continua sendo o Clef da Cloudflare (`clef:27b` no Ollama Cloud).
 
