@@ -194,14 +194,27 @@ describe("setup.sh model selection", { skip: process.platform === "win32" }, () 
 
   it("recognizes versioned and missing registrations without matching similarly named plugins", terminal, (t) => {
     const { dir, config, read, menu } = fixture(t);
-    const other = "opencode-clef-guard-extra";
-    for (const old of ["opencode-clef-guard@0.1.0", "~/backup/opencode-clef-guard"]) {
-      writeFileSync(config, JSON.stringify({ plugins: [other, old] }));
-      menu("s\n", "modelo cloudflare/clef");
-      assert.deepEqual(JSON.parse(read()).plugins, [
-        other, { package: dir, options: { provider: "openrouter", model: "cloudflare/clef" } },
-      ]);
+    const others = ["opencode-guard-extra", "opencode-clef-guard-extra"];
+    for (const name of ["opencode-guard", "opencode-clef-guard"]) {
+      for (const old of [`${name}@0.1.0`, `~/backup/${name}`]) {
+        writeFileSync(config, JSON.stringify({ plugins: [...others, old] }));
+        menu("s\n", "modelo cloudflare/clef");
+        assert.deepEqual(JSON.parse(read()).plugins, [
+          ...others, { package: dir, options: { provider: "openrouter", model: "cloudflare/clef" } },
+        ]);
+      }
     }
+  });
+
+  it("recognizes a copy that still has the previous package name, whatever its folder is called", (t) => {
+    const { dir, config, run, read } = fixture(t);
+    const old = path.join(dir, "meu-juiz");
+    mkdirSync(old);
+    writeFileSync(path.join(old, "package.json"), JSON.stringify({ name: "opencode-clef-guard" }));
+    const original = JSON.stringify({ plugins: [old] });
+    writeFileSync(config, original);
+    assert.match(run(["install"], { OLLAMA_API_KEY: "fake-key-ol" }, 1), /outra cópia/);
+    assert.equal(read(), original);
   });
 
   it("does not apply a stale confirmation if the config changes during the build", terminal, (t) => {
@@ -285,6 +298,16 @@ describe("setup.sh model selection", { skip: process.platform === "win32" }, () 
     }
   });
 
+  it("offers to delete the history from both the current and the previous plugin name", terminal, (t) => {
+    const { dir, config, menu } = fixture(t);
+    writeFileSync(config, JSON.stringify({ plugins: [dir] }));
+    const logs = path.join(dir, ".config", "opencode");
+    mkdirSync(logs, { recursive: true });
+    for (const name of ["opencode-guard", "clef-guard"]) writeFileSync(path.join(logs, `${name}.audit.jsonl`), "{}\n");
+    menu("s\ns\ns\n", "desinstalar");
+    assert.deepEqual(readdirSync(logs), []);
+  });
+
   it("keeps the config intact on invalid input or missing keys", (t) => {
     const { dir, config, run, read, backups } = fixture(t);
     const original = JSON.stringify({ plugins: [{ package: dir }] });
@@ -304,9 +327,11 @@ describe("setup.sh model selection", { skip: process.platform === "win32" }, () 
     assert.equal(read(), custom);
     const original = JSON.stringify({ plugins: [{ package: dir }] });
     writeFileSync(config, original);
-    writeFileSync(envFile, "OPENCODE_CLEF_API_KEY=fake-key-shared\n");
-    assert.match(run(["modelo", "cloudflare/clef"], {}, 1), /OPENCODE_CLEF_API_KEY/);
-    assert.equal(read(), original);
+    for (const name of ["OPENCODE_GUARD_API_KEY", "OPENCODE_CLEF_API_KEY"]) {
+      writeFileSync(envFile, `${name}=fake-key-shared\n`);
+      assert.match(run(["modelo", "cloudflare/clef"], {}, 1), new RegExp(name));
+      assert.equal(read(), original);
+    }
     assert.deepEqual(backups(), []);
   });
 });

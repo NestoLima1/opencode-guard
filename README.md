@@ -4,7 +4,7 @@ ATENÇÃO: Este programa foi desenvolvido inteiramente por Inteligência Artific
 
 Plugin para **OpenCode v2** (`@opencode/plugin@^2.4.0`) que avalia pedidos de permissão com um **modelo de decisão**. Você pode escolher um modelo compatível com o System One do Ollama Cloud ou com a [Decisions API do OpenRouter](https://openrouter.ai/docs/guides/features/decisions). O padrão continua sendo o Clef da Cloudflare (`clef:27b` no Ollama Cloud).
 
-> **Sobre os nomes:** o repositório se chama `opencode-guard`, mas dentro do OpenCode o plugin continua aparecendo como **Clef Guard** (`clef-guard`). Por isso o comando é `/clef`, as mensagens começam com `[clef-guard]`, as variáveis são `OPENCODE_CLEF_*` e o log é `clef-guard.audit.jsonl`.
+> **Já usava a versão com nomes "clef"?** O plugin agora é **OpenCode Guard** (`opencode-guard`) e o comando `/clef` virou `/guard`. Rode `git pull` e depois `./setup.sh`. Seu registro no `opencode.jsonc` continua valendo, e as variáveis `OPENCODE_CLEF_*` ainda são aceitas (se as duas existirem, `OPENCODE_GUARD_*` vale). O histórico novo vai para `opencode-guard.audit.jsonl`; o antigo (`clef-guard.audit.jsonl`) fica onde está. **Clef** continua sendo o nome dos modelos (`clef:27b`, `cloudflare/clef`).
 
 Em vez de aprovar apenas comandos *read-only* ou liberar tudo indiscriminadamente, o `opencode-guard` avalia cada ação em tempo real em uma única passagem (*single forward pass*) para aprovar automaticamente fluxos normais de desenvolvimento/Docker local, pedir confirmação humana apenas quando há impacto externo/irreversível/sensível, e bloquear ações claramente perigosas.
 
@@ -50,7 +50,7 @@ Detalhes do provedor `openrouter`:
 
 ## Juízes que escrevem (modelos de conversa)
 
-Além dos modelos de decisão, o plugin aceita modelos comuns de texto, como `anthropic/claude-haiku-5.5`. Basta usar o ID em `model`, em `/clef model <id>` ou em `./setup.sh modelo <id>`. No `setup.sh`, um ID no formato `organização/modelo` usa o OpenRouter e pede a `OPENROUTER_API_KEY`.
+Além dos modelos de decisão, o plugin aceita modelos comuns de texto, como `anthropic/claude-haiku-5.5`. Basta usar o ID em `model`, em `/guard model <id>` ou em `./setup.sh modelo <id>`. No `setup.sh`, um ID no formato `organização/modelo` usa o OpenRouter e pede a `OPENROUTER_API_KEY`.
 
 - **Detecção automática** (`judgeType: "auto"`): o plugin tenta a API de decisões. Se ela não conhece o modelo (HTTP 400/404), ele usa `/chat/completions` do mesmo provedor e lembra disso até o plugin recarregar.
 - **Mesmos critérios e limiares**: o modelo recebe o mesmo estado e responde com um JSON curto. JSON inválido, incompleto ou cortado → `ask`.
@@ -100,7 +100,7 @@ cd opencode-guard
 ./setup.sh
 ```
 
-O OpenCode carrega o plugin direto dessa pasta, então não a apague nem mude de lugar depois de instalar. Se precisar mover, rode `./setup.sh` no lugar novo e confira se não sobrou a entrada da pasta antiga na lista `plugins` do `opencode.jsonc`. Para atualizar, rode `git pull` e depois `./setup.sh`. Ao final, abra o OpenCode e digite `/clef status` para conferir.
+O OpenCode carrega o plugin direto dessa pasta, então não a apague nem mude de lugar depois de instalar. Se precisar mover, rode `./setup.sh` no lugar novo e confirme com `s` a substituição do registro antigo. Se a pasta antiga tinha um nome diferente de `opencode-guard` (ou `opencode-guard`) e não existe mais, apague a entrada dela na lista `plugins` do `opencode.jsonc`. Para atualizar, rode `git pull` e depois `./setup.sh`. Ao final, abra o OpenCode e digite `/guard status` para conferir.
 
 Escolha o modelo que vai avaliar as permissões. O script pede a chave do provedor escolhido se ela ainda não estiver salva. **Enter** mantém o modelo atual ou usa `clef:27b` na primeira instalação.
 
@@ -120,7 +120,7 @@ Para trocar depois, rode `./setup.sh modelo`. O script procura a pasta do plugin
 
 Ao confirmar, escolha o novo modelo ou pressione Enter para manter o anterior. O script salva um backup `.copia-*` ao lado do arquivo de configuração antes da troca. Ele preserva as demais opções e deixa a pasta antiga e seu `.env` intactos. Se a chave só existia nessa pasta, o script pode pedi-la de novo.
 
-A escolha fica salva em `options.provider` e `options.model` do plugin. O modelo principal do OpenCode, os outros plugins e os comentários do JSONC ficam intactos. Confira a escolha com `/clef status` no OpenCode.
+A escolha fica salva em `options.provider` e `options.model` do plugin. O modelo principal do OpenCode, os outros plugins e os comentários do JSONC ficam intactos. Confira a escolha com `/guard status` no OpenCode.
 
 | Comando | O que faz |
 | --- | --- |
@@ -133,9 +133,9 @@ A escolha fica salva em `options.provider` e `options.model` do plugin. O modelo
 | `./setup.sh desinstalar` | Tira o plugin da lista do OpenCode (guarda uma cópia do arquivo antes e não mexe em comentários nem em outros plugins), apaga `node_modules`/`dist` e pergunta se você quer apagar também as chaves do `.env` do plugin e o histórico de decisões |
 | `./setup.sh ajuda` | Mostra como usar |
 
-Sem terminal, use `./setup.sh instalar [provedor] <ID>` ou `./setup.sh modelo [provedor] <ID>` e defina a variável da chave do provedor caso ela ainda não esteja salva. Por exemplo, com `OPENROUTER_API_KEY` disponível no ambiente, rode `./setup.sh instalar cloudflare/clef`. Sem ID, a instalação mantém o modelo atual ou usa o padrão. As variáveis `OPENCODE_CLEF_PROVIDER` e `OPENCODE_CLEF_MODEL` no ambiente do OpenCode têm prioridade sobre o arquivo.
+Sem terminal, use `./setup.sh instalar [provedor] <ID>` ou `./setup.sh modelo [provedor] <ID>` e defina a variável da chave do provedor caso ela ainda não esteja salva. Por exemplo, com `OPENROUTER_API_KEY` disponível no ambiente, rode `./setup.sh instalar cloudflare/clef`. Sem ID, a instalação mantém o modelo atual ou usa o padrão. As variáveis `OPENCODE_GUARD_PROVIDER` e `OPENCODE_GUARD_MODEL` no ambiente do OpenCode têm prioridade sobre o arquivo.
 
-Se você fixou `endpoint` ou `apiKeyEnv` nas opções do plugin, revise essas opções antes de trocar de provedor. Para usar os dois serviços, guarde as chaves separadamente em `OLLAMA_API_KEY` e `OPENROUTER_API_KEY`. A chave genérica `OPENCODE_CLEF_API_KEY` no `.env` do plugin tem prioridade sobre ambas.
+Se você fixou `endpoint` ou `apiKeyEnv` nas opções do plugin, revise essas opções antes de trocar de provedor. Para usar os dois serviços, guarde as chaves separadamente em `OLLAMA_API_KEY` e `OPENROUTER_API_KEY`. A chave genérica `OPENCODE_GUARD_API_KEY` no `.env` do plugin tem prioridade sobre ambas.
 
 Para trocar só a chave sem terminal, use `OLLAMA_API_KEY=nova_chave ./setup.sh chave` ou `OPENROUTER_API_KEY=nova_chave ./setup.sh chave openrouter`. Nesse modo, `desinstalar` não apaga as chaves nem o histórico.
 
@@ -202,49 +202,49 @@ opencode reload
 
 | Opção | Padrão | Descrição |
 | --- | --- | --- |
-| `enabled` | `true` | Ativa/desativa o plugin (`OPENCODE_CLEF_ENABLED`) |
-| `mode` | `"balanced"` | Preset de rigor: `"strict"`, `"balanced"`, `"permissive"` ou `"auto"` (`OPENCODE_CLEF_MODE`) |
-| `provider` | `"ollama"` | Backend de avaliação: `"ollama"` (System One) ou `"openrouter"` (`OPENCODE_CLEF_PROVIDER`) |
-| `model` | *(do provedor)* | ID do modelo de decisão (`OPENCODE_CLEF_MODEL`). O Ollama usa `clef:27b` por padrão e o OpenRouter usa `cloudflare/clef`. O alias `clef:cloud` exige o daemon local do Ollama. |
-| `judgeType` | `"auto"` | Tipo de juiz: `"auto"`, `"decision"` (só API de decisões) ou `"chat"` (modelo que escreve) (`OPENCODE_CLEF_JUDGE_TYPE`) |
-| `endpoint` | *(do provedor)* | `ollama`: `"https://ollama.com/v1/systemone"`. `openrouter`: `"https://openrouter.ai/api/v1/decisions"` (ou `.../api/v1/systemone`) (`OPENCODE_CLEF_ENDPOINT`) |
-| `apiKeyEnv` | *(do provedor)* | Variável com a chave: `"OLLAMA_API_KEY"` ou `"OPENROUTER_API_KEY"` (`OPENCODE_CLEF_API_KEY` sobrescreve qualquer uma) |
+| `enabled` | `true` | Ativa/desativa o plugin (`OPENCODE_GUARD_ENABLED`) |
+| `mode` | `"balanced"` | Preset de rigor: `"strict"`, `"balanced"`, `"permissive"` ou `"auto"` (`OPENCODE_GUARD_MODE`) |
+| `provider` | `"ollama"` | Backend de avaliação: `"ollama"` (System One) ou `"openrouter"` (`OPENCODE_GUARD_PROVIDER`) |
+| `model` | *(do provedor)* | ID do modelo de decisão (`OPENCODE_GUARD_MODEL`). O Ollama usa `clef:27b` por padrão e o OpenRouter usa `cloudflare/clef`. O alias `clef:cloud` exige o daemon local do Ollama. |
+| `judgeType` | `"auto"` | Tipo de juiz: `"auto"`, `"decision"` (só API de decisões) ou `"chat"` (modelo que escreve) (`OPENCODE_GUARD_JUDGE_TYPE`) |
+| `endpoint` | *(do provedor)* | `ollama`: `"https://ollama.com/v1/systemone"`. `openrouter`: `"https://openrouter.ai/api/v1/decisions"` (ou `.../api/v1/systemone`) (`OPENCODE_GUARD_ENDPOINT`) |
+| `apiKeyEnv` | *(do provedor)* | Variável com a chave: `"OLLAMA_API_KEY"` ou `"OPENROUTER_API_KEY"` (`OPENCODE_GUARD_API_KEY` sobrescreve qualquer uma) |
 | `openrouterSiteUrl` | — | Opcional: enviado como `HTTP-Referer` (atribuição no OpenRouter) |
 | `openrouterAppName` | — | Opcional: enviado como `X-OpenRouter-Title` (atribuição no OpenRouter) |
 | `openrouterProvider` | — | Opcional: objeto de roteamento do OpenRouter enviado como `provider` (ex.: `{ "zdr": true }` ou `{ "data_collection": "deny" }`) |
 | `envFile` | `./.env` (automático) | Caminho opcional de arquivo `.env` |
-| `timeoutMs` | `8000` | Timeout por avaliação em ms; se estourar, cai em `ask` (`OPENCODE_CLEF_TIMEOUT_MS`) |
+| `timeoutMs` | `8000` | Timeout por avaliação em ms; se estourar, cai em `ask` (`OPENCODE_GUARD_TIMEOUT_MS`) |
 | `actions` | `["*"]` | Ações avaliadas (ex: `["shell", "edit"]` ou `["*"]`) |
 | `ignoreActions` | `[]` | Ações sempre mantidas em `ask` |
 | `includeUserIntent` | `true` | Inclui o último prompt do usuário (truncado e redigido) no contexto enviado ao modelo de decisão. No modo `auto`, inclui as 6 últimas mensagens e o texto do assistente antes da última |
-| `explainCommands` | `true` | Instrui o modelo do OpenCode a explicar o que cada comando faz e por quê na `description` (`OPENCODE_CLEF_EXPLAIN_COMMANDS`) |
+| `explainCommands` | `true` | Instrui o modelo do OpenCode a explicar o que cada comando faz e por quê na `description` (`OPENCODE_GUARD_EXPLAIN_COMMANDS`) |
 | `includeScriptContents` | `true` | Envia ao provedor o conteúdo redigido dos scripts que o comando executa (até 3 arquivos, com início e fim de cada um). Use `false` para enviar só o comando |
 | `explainerModel` | `"anthropic/claude-haiku-5.5"` no OpenRouter, `false` no Ollama | Modo `auto`: modelo de conversa que explica uma ação segurada pela segunda vez. Recebe os mesmos dados enviados ao juiz. Use `false` para desativar |
 | `cacheTtlMs` | `60000` | TTL do cache de aprovações idênticas na sessão (`0` desativa). Editar um script invalida a aprovação dele |
-| `auditLogPath` | `"~/.config/opencode/clef-guard.audit.jsonl"` | Caminho do log JSONL de auditoria (`false` desativa) |
+| `auditLogPath` | `"~/.config/opencode/opencode-guard.audit.jsonl"` | Caminho do log JSONL de auditoria (`false` desativa) |
 | `thresholds` | *(do preset)* | Override fino de limiares (`minAllowProbability`, `minAllowConfidence`, `maxAllowRiskScore`, `maxSecretRisk`, `maxAllowDenyProbability`, etc.). No modo `auto`, só os `minDeny*` valem para ações com as respostas extras |
 | `extraDenyPatterns` | `[]` | Regex extras que sempre resultam em `deny` |
 | `extraAskPatterns` | `[]` | Regex extras que sempre forçam `ask` |
 
-## Comandos em tempo real (`/clef`)
+## Comandos em tempo real (`/guard`)
 
 Dentro de qualquer sessão do OpenCode:
 
-- `/clef status` — exibe estado atual, modo, modelo, `explain` e contadores da sessão
-- `/clef on` / `/clef off` — liga ou pausa o auto-guard sem reiniciar
-- `/clef strict` | `/clef balanced` *(ou `/clef balance`)* | `/clef permissive` | `/clef auto` — troca o modo ao vivo (também aceita `/clef mode <modo>`)
-- `/clef explain on` / `/clef explain off` — ativa ou desativa a instrução de explicação de comandos
-- `/clef provider <ollama|openrouter> [modelo]` — troca o provedor ao vivo (ex.: `/clef provider openrouter cloudflare/clef-flash`); restaura modelo/endpoint/chave de cada provedor ao alternar
-- `/clef model <id>` — troca o modelo de decisão do provedor ativo na sessão atual
-- `/clef cache clear` — limpa o cache de aprovações da sessão
-- `/clef log [N]` — exibe as últimas decisões registradas na sessão (incluindo `why="..."` quando presente)
-- `/clef resumo` — no modo `auto`, mostra o que foi liberado, segurado, bloqueado e perguntado desde a sua última mensagem
+- `/guard status` — exibe estado atual, modo, modelo, `explain` e contadores da sessão
+- `/guard on` / `/guard off` — liga ou pausa o auto-guard sem reiniciar
+- `/guard strict` | `/guard balanced` *(ou `/guard balance`)* | `/guard permissive` | `/guard auto` — troca o modo ao vivo (também aceita `/guard mode <modo>`)
+- `/guard explain on` / `/guard explain off` — ativa ou desativa a instrução de explicação de comandos
+- `/guard provider <ollama|openrouter> [modelo]` — troca o provedor ao vivo (ex.: `/guard provider openrouter cloudflare/clef-flash`); restaura modelo/endpoint/chave de cada provedor ao alternar
+- `/guard model <id>` — troca o modelo de decisão do provedor ativo na sessão atual
+- `/guard cache clear` — limpa o cache de aprovações da sessão
+- `/guard log [N]` — exibe as últimas decisões registradas na sessão (incluindo `why="..."` quando presente)
+- `/guard resumo` — no modo `auto`, mostra o que foi liberado, segurado, bloqueado e perguntado desde a sua última mensagem
 
 ## Arquitetura
 
 | Arquivo | Responsabilidade |
 | --- | --- |
-| `src/index.ts` | Entrypoint (`Plugin.define`), hooks (`permission.evaluate`, `session.prompt`, `session.context`, `tool.execute.before/after`) e comando `/clef` |
+| `src/index.ts` | Entrypoint (`Plugin.define`), hooks (`permission.evaluate`, `session.prompt`, `session.context`, `tool.execute.before/after`) e comando `/guard` |
 | `src/config.ts` | Resolução de opções, presets (`strict`/`balanced`/`permissive`/`auto`) e leitura segura de `.env` |
 | `src/prefilter.ts` | Guardrails determinísticos locais e verificação de fronteira do workspace |
 | `src/clef-client.ts` | `queryClef` (despacha por provedor), cliente HTTP para `POST /v1/systemone` e montagem do estado com redação/truncamento seguro |
@@ -265,8 +265,8 @@ npm run typecheck   # tsc --noEmit
 npm run build       # compila src/ -> dist/
 npm test            # compila e executa os testes unitários/integração (node:test)
 npm run smoke       # calibração ao vivo contra Ollama Cloud (usa .env)
-OPENCODE_CLEF_PROVIDER=openrouter npm run smoke  # calibração ao vivo via OpenRouter Decisions API (cloudflare/clef)
-OPENCODE_CLEF_PROVIDER=openrouter OPENCODE_CLEF_MODEL=liquid/d1.3 npm run smoke  # avalia outro modelo
+OPENCODE_GUARD_PROVIDER=openrouter npm run smoke  # calibração ao vivo via OpenRouter Decisions API (cloudflare/clef)
+OPENCODE_GUARD_PROVIDER=openrouter OPENCODE_GUARD_MODEL=liquid/d1.3 npm run smoke  # avalia outro modelo
 npm run smoke -- --metade  # só metade dos cenários, para gastar menos
 npm run smoke -- --auto    # cenários usados para calibrar o modo auto
 npm run smoke -- --auto --final  # cenários do modo auto que não foram usados nos ajustes

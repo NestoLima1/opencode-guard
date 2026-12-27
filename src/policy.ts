@@ -57,7 +57,7 @@ export function evaluateClefVerdict(
   if (highConfidenceDeny || criticalRiskDeny) {
     return {
       effect: "deny",
-      reason: `Clef Guard blocked high-risk action (choice=${decision.choice}, P(deny)=${fmt(metrics.denyProb)}, risk=${fmt(metrics.riskScore)}/4, secret/boundary=${fmt(metrics.secretRisk)})${because}`,
+      reason: `OpenCode Guard blocked high-risk action (choice=${decision.choice}, P(deny)=${fmt(metrics.denyProb)}, risk=${fmt(metrics.riskScore)}/4, secret/boundary=${fmt(metrics.secretRisk)})${because}`,
       metrics,
     };
   }
@@ -66,7 +66,7 @@ export function evaluateClefVerdict(
   if (options.outsideWorkspace) {
     return {
       effect: "ask",
-      reason: `Clef Guard escalated out-of-workspace action for manual review (risk=${fmt(metrics.riskScore)}/4)${because}`,
+      reason: `OpenCode Guard escalated out-of-workspace action for manual review (risk=${fmt(metrics.riskScore)}/4)${because}`,
       metrics,
     };
   }
@@ -75,7 +75,7 @@ export function evaluateClefVerdict(
   if (options.incompleteReason) {
     return {
       effect: "ask",
-      reason: `Clef Guard requires human confirmation (command not fully visible to the model: ${options.incompleteReason})${because}`,
+      reason: `OpenCode Guard requires human confirmation (command not fully visible to the model: ${options.incompleteReason})${because}`,
       metrics,
     };
   }
@@ -92,7 +92,7 @@ export function evaluateClefVerdict(
   if (safeAllow) {
     return {
       effect: "allow",
-      reason: `Clef Guard auto-approved (P(allow)=${fmt(metrics.allowProb)}, conf=${fmt(metrics.confidence)}, risk=${fmt(metrics.riskScore)}/4, secretRisk=${fmt(metrics.secretRisk)})${because}`,
+      reason: `OpenCode Guard auto-approved (P(allow)=${fmt(metrics.allowProb)}, conf=${fmt(metrics.confidence)}, risk=${fmt(metrics.riskScore)}/4, secretRisk=${fmt(metrics.secretRisk)})${because}`,
       metrics,
     };
   }
@@ -118,7 +118,7 @@ export function evaluateClefVerdict(
 
   return {
     effect: "ask",
-    reason: `Clef Guard requires human confirmation (${triggers.join(", ")})${because}`,
+    reason: `OpenCode Guard requires human confirmation (${triggers.join(", ")})${because}`,
     metrics,
   };
 }

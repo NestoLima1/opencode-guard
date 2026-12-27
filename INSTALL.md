@@ -1,8 +1,8 @@
-# Guia de Instalação do `opencode-clef-guard` (para Agentes de IA)
+# Guia de Instalação do `opencode-guard` (para Agentes de IA)
 
-Este arquivo instrui **agentes de IA** (OpenCode, Claude Code, Codex, etc.) a instalar e configurar o plugin **`opencode-clef-guard`** na máquina do usuário que clonou este repositório.
+Este arquivo instrui **agentes de IA** (OpenCode, Claude Code, Codex, etc.) a instalar e configurar o plugin **`opencode-guard`** na máquina do usuário que clonou este repositório.
 
-O `opencode-clef-guard` é um plugin de **Auto Mode** para o **OpenCode v2 (`>= 2.4.0`)**. Ele avalia pedidos de permissão (`ask`) com modelos de decisão compatíveis com o System One do Ollama Cloud ou com a Decisions API do OpenRouter.
+O `opencode-guard` é um plugin de **Auto Mode** para o **OpenCode v2 (`>= 2.4.0`)**. Ele avalia pedidos de permissão (`ask`) com modelos de decisão compatíveis com o System One do Ollama Cloud ou com a Decisions API do OpenRouter.
 
 ---
 
@@ -93,7 +93,7 @@ Procedimento:
    Em `options`, use o `provider` e o `model` escolhidos. Por exemplo, para o OpenRouter, use `"provider": "openrouter"` e `"model": "liquid/d1.3"`.
 
 3. **Atenção às regras `"permissions"`**:
-   - O `clef-guard` **só avalia ações que caem em `"ask"`**. Ele respeita estritamente o que já está configurado como `"allow"` ou `"deny"`.
+   - O `opencode-guard` **só avalia ações que caem em `"ask"`**. Ele respeita estritamente o que já está configurado como `"allow"` ou `"deny"`.
    - Se o usuário ainda não tiver regras de permissão (ou quiser o comportamento recomendado de Auto Mode), **pergunte** se ele quer adicionar um bloco base em `"permissions"` deixando ferramentas de leitura (`read`, `glob`, `grep`, `webfetch`, `websearch`, `ls *`, `git status *`, etc.) em `"allow"` e `"edit"` / `"shell"` em `"ask"` para serem avaliadas pelo modelo escolhido.
 
 ### 5. Recarregar o OpenCode e validar
@@ -114,12 +114,12 @@ npm run smoke
 
 Informe ao usuário que ele já pode controlar o plugin ao vivo dentro de qualquer sessão do OpenCode com os comandos:
 
-- `/clef status` — verifica se o plugin está `ON`, o modo ativo, se a API key foi detectada e as estatísticas da sessão
-- `/clef strict` | `/clef balanced` | `/clef permissive` | `/clef auto` — alterna o rigor ao vivo (também aceita `/clef balance` ou `/clef mode <modo>`)
-- `/clef explain on` / `/clef explain off` — ativa/desativa a instrução para o modelo explicar o que cada comando faz e por quê
-- `/clef provider <ollama|openrouter> [modelo]` — troca o provedor de avaliação ao vivo
-- `/clef on` / `/clef off` — liga ou pausa o Auto Mode sem reiniciar o OpenCode
-- `/clef log` — mostra as últimas decisões (ou inspecionar `~/.config/opencode/clef-guard.audit.jsonl`)
+- `/guard status` — verifica se o plugin está `ON`, o modo ativo, se a API key foi detectada e as estatísticas da sessão
+- `/guard strict` | `/guard balanced` | `/guard permissive` | `/guard auto` — alterna o rigor ao vivo (também aceita `/guard balance` ou `/guard mode <modo>`)
+- `/guard explain on` / `/guard explain off` — ativa/desativa a instrução para o modelo explicar o que cada comando faz e por quê
+- `/guard provider <ollama|openrouter> [modelo]` — troca o provedor de avaliação ao vivo
+- `/guard on` / `/guard off` — liga ou pausa o Auto Mode sem reiniciar o OpenCode
+- `/guard log` — mostra as últimas decisões (ou inspecionar `~/.config/opencode/opencode-guard.audit.jsonl`)
 
 O `setup.sh` também permite gerenciar a instalação pelo terminal.
 
@@ -139,6 +139,6 @@ O `setup.sh` também permite gerenciar a instalação pelo terminal.
 
 ## Troubleshooting Rápido
 
-- **Comando `/clef` não aparece no OpenCode:** confirme que `dist/index.js` existe (`npm run build`), que `"package"` em `~/.config/opencode/opencode.jsonc` aponta para o caminho absoluto da raiz do repo, e rode `opencode reload`.
-- **Tudo continua pedindo aprovação manual (`ask`):** rode `/clef status` no OpenCode. Se mostrar `MISSING` na API key ou `errors > 0`, o plugin entrou em modo *fail-safe* (`ask`) — verifique a chave no `.env` e a conectividade com o endpoint do provedor (`https://ollama.com/v1/systemone` ou `https://openrouter.ai/api/v1/decisions`). No OpenRouter, erros HTTP `402` indicam falta de créditos e `400`/`404` costumam indicar que o `model` não é um modelo de decisão (liste com `GET https://openrouter.ai/api/v1/models?output_modalities=decisions`).
+- **Comando `/guard` não aparece no OpenCode:** confirme que `dist/index.js` existe (`npm run build`), que `"package"` em `~/.config/opencode/opencode.jsonc` aponta para o caminho absoluto da raiz do repo, e rode `opencode reload`.
+- **Tudo continua pedindo aprovação manual (`ask`):** rode `/guard status` no OpenCode. Se mostrar `MISSING` na API key ou `errors > 0`, o plugin entrou em modo *fail-safe* (`ask`) — verifique a chave no `.env` e a conectividade com o endpoint do provedor (`https://ollama.com/v1/systemone` ou `https://openrouter.ai/api/v1/decisions`). No OpenRouter, erros HTTP `402` indicam falta de créditos e `400`/`404` costumam indicar que o `model` não é um modelo de decisão (liste com `GET https://openrouter.ai/api/v1/models?output_modalities=decisions`).
 - **Quer ajustar o rigor ou padrões específicos:** o usuário pode configurar `mode`, `thresholds`, `extraAskPatterns`, `extraDenyPatterns`, `actions` e `ignoreActions` em `"options"` no `opencode.jsonc` (veja todas as opções no `README.md`).

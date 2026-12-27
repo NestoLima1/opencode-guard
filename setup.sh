@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Instala, configura ou desinstala o plugin Clef Guard no OpenCode.
+# Instala, configura ou desinstala o plugin OpenCode Guard no OpenCode.
 #
 # Como usar (dentro da pasta do plugin):
 #   ./setup.sh                    instala ou atualiza o plugin
@@ -39,14 +39,16 @@
 if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 set -euo pipefail
 
-NOME="Clef Guard"
-DICA_FINAL="Abra o OpenCode e digite /clef status para conferir."
+NOME="OpenCode Guard"
+DICA_FINAL="Abra o OpenCode e digite /guard status para conferir."
 
 PASTA="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 PASTA_OPENCODE="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
 CHAVE_DO_PLUGIN="$PASTA/.env"
 CHAVE_GERAL="$HOME/.config/opencode/.env"
-HISTORICO="$HOME/.config/opencode/clef-guard.audit.jsonl"
+HISTORICO="$HOME/.config/opencode/opencode-guard.audit.jsonl"
+# Histórico gravado pelas versões com o nome antigo do plugin.
+HISTORICO_ANTIGO="$HOME/.config/opencode/clef-guard.audit.jsonl"
 
 etapa() { printf '\n%s\n' "$1"; }
 ok()    { printf '  ✓ %s\n' "$1"; }
@@ -114,6 +116,15 @@ ler_chave() {
     | sed -E -e 's/^[^=]*=//' -e 's/^[[:space:]]+//' -e 's/[[:space:]]+$//' \
              -e 's/^"(.*)"$/\1/' -e "s/^'(.*)'\$/\\1/" \
     || true
+}
+
+# Chave própria do plugin, que passa na frente das outras (aceita o nome antigo).
+# $1 = arquivo .env. Mostra o nome da variável encontrada (nada, se não tiver).
+variavel_da_chave_propria() {
+  local nome
+  for nome in OPENCODE_GUARD_API_KEY OPENCODE_CLEF_API_KEY; do
+    if [ -n "$(ler_chave "$1" "$nome")" ]; then echo "$nome"; return 0; fi
+  done
 }
 
 # Uma chave vazia, com espaço ou o texto de exemplo não contam como chave.
@@ -259,12 +270,13 @@ preparar_plugin() {
 # $1 = provedor escolhido, $2 = provedor anterior (vazio na primeira instalação).
 garantir_chave() {
   dados_do_provedor "$1"
-  local chave_aqui chave_geral
-  if [ -n "$(ler_chave "$CHAVE_DO_PLUGIN" OPENCODE_CLEF_API_KEY)" ]; then
+  local chave_aqui chave_geral chave_propria
+  chave_propria="$(variavel_da_chave_propria "$CHAVE_DO_PLUGIN")"
+  if [ -n "$chave_propria" ]; then
     if [ -n "$2" ] && [ "$1" != "$2" ]; then
-      falha "OPENCODE_CLEF_API_KEY em $CHAVE_DO_PLUGIN vale para os dois serviços. Separe as chaves em OLLAMA_API_KEY e OPENROUTER_API_KEY antes de trocar de provedor."
+      falha "$chave_propria em $CHAVE_DO_PLUGIN vale para os dois serviços. Separe as chaves em OLLAMA_API_KEY e OPENROUTER_API_KEY antes de trocar de provedor."
     fi
-    aviso "O plugin usa OPENCODE_CLEF_API_KEY de $CHAVE_DO_PLUGIN. Confira se ela é do $NOME_DO_SERVICO."
+    aviso "O plugin usa $chave_propria de $CHAVE_DO_PLUGIN. Confira se ela é do $NOME_DO_SERVICO."
     return 0
   fi
   chave_aqui="$(ler_chave "$CHAVE_DO_PLUGIN" "$VAR_DA_CHAVE")"
@@ -272,7 +284,7 @@ garantir_chave() {
   if chave_valida "$chave_aqui"; then
     ok "Sua chave já estava salva."
   elif [ -z "$chave_aqui" ] && chave_valida "$chave_geral" \
-    && [ -z "$(ler_chave "$CHAVE_GERAL" OPENCODE_CLEF_API_KEY)" ]; then
+    && [ -z "$(variavel_da_chave_propria "$CHAVE_GERAL")" ]; then
     ok "Sua chave já estava salva em $CHAVE_GERAL."
   elif chave_valida "${!VAR_DA_CHAVE:-}"; then
     salvar_chave "$VAR_DA_CHAVE" "${!VAR_DA_CHAVE}"
@@ -542,8 +554,8 @@ configurar() {
   if [ "$pedido" = modelo ] && [ "$falta_passo_manual" -eq 1 ]; then
     falha "Não consegui trocar o modelo."
   fi
-  if [ -n "${OPENCODE_CLEF_PROVIDER:-}${OPENCODE_CLEF_MODEL:-}" ]; then
-    aviso "OPENCODE_CLEF_PROVIDER e OPENCODE_CLEF_MODEL no ambiente do OpenCode têm prioridade sobre o arquivo."
+  if [ -n "${OPENCODE_GUARD_PROVIDER:-}${OPENCODE_GUARD_MODEL:-}${OPENCODE_CLEF_PROVIDER:-}${OPENCODE_CLEF_MODEL:-}" ]; then
+    aviso "As variáveis de provedor e modelo (OPENCODE_GUARD_* ou OPENCODE_CLEF_*) no ambiente do OpenCode têm prioridade sobre o arquivo."
   fi
   if [ "$pedido" = instalar ]; then etapa "5/5 · Recarregando o OpenCode"; fi
   recarregar_opencode
@@ -633,8 +645,10 @@ trocar_chave() {
   fi
 
   # Avisos sobre coisas que podem impedir a chave nova de ser usada
-  if [ -n "$(ler_chave "$CHAVE_DO_PLUGIN" OPENCODE_CLEF_API_KEY)" ]; then
-    aviso "Esse arquivo também tem OPENCODE_CLEF_API_KEY, que passa na frente de qualquer outra chave."
+  local chave_propria
+  chave_propria="$(variavel_da_chave_propria "$CHAVE_DO_PLUGIN")"
+  if [ -n "$chave_propria" ]; then
+    aviso "Esse arquivo também tem $chave_propria, que passa na frente de qualquer outra chave."
     aviso "Apague essa linha de $CHAVE_DO_PLUGIN para o plugin usar a chave nova."
   fi
   if [ ! -f "$PASTA/dist/index.js" ]; then
@@ -744,15 +758,17 @@ desinstalar() {
       aviso "Também tem chave em $CHAVE_GERAL. Não mexi nesse arquivo porque outras coisas podem usar ele."
     fi
 
-    if [ -f "$HISTORICO" ]; then
+    local historico
+    for historico in "$HISTORICO" "$HISTORICO_ANTIGO"; do
+      [ -f "$historico" ] || continue
       if [ "$pode_perguntar" -eq 1 ] \
-        && confirmar "  Apagar o histórico de decisões do plugin ($HISTORICO)? [s/N] "; then
-        rm -f "$HISTORICO"
+        && confirmar "  Apagar o histórico de decisões do plugin ($historico)? [s/N] "; then
+        rm -f "$historico"
         ok "Histórico apagado."
       else
-        ok "Mantive o histórico de decisões em $HISTORICO."
+        ok "Mantive o histórico de decisões em $historico."
       fi
-    fi
+    done
   fi
 
   # 3. Recarregar o OpenCode ---------------------------------------------------
@@ -856,7 +872,8 @@ function caminhoReal(p) {
   }
 }
 
-const meuNome = nomeDoPacote(pastaPlugin);
+// O nome atual e o de antes da renomeação: cópias antigas continuam sendo este plugin.
+const meusNomes = new Set([nomeDoPacote(pastaPlugin), "opencode-guard", "opencode-clef-guard"].filter(Boolean));
 const minhaPasta = caminhoReal(pastaPlugin);
 
 // Diz se um item da lista "plugins" é este plugin: "minha" (esta pasta),
@@ -866,7 +883,7 @@ function deQuemE(item) {
   if (!nome) return { tipo: "", nome };
   const original = nome;
   const pacote = nome.replace(/^npm:/, "").replace(/@[\w.+*~^-]+$/, "");
-  if (meuNome && pacote === meuNome) return { tipo: "outra", nome: original };
+  if (meusNomes.has(pacote)) return { tipo: "outra", nome: original };
   if (nome.startsWith("file:/")) {
     try { nome = require("node:url").fileURLToPath(nome); }
     catch { return { tipo: "", nome: original }; }
@@ -880,8 +897,8 @@ function deQuemE(item) {
   }
   // Instalações manuais podem apontar para a pasta ou direto para dist/index.js.
   const raiz = real.endsWith(path.sep + path.join("dist", "index.js")) ? path.dirname(path.dirname(real)) : real;
-  const semManifesto = path.basename(raiz) === meuNome && !fs.existsSync(path.join(raiz, "package.json"));
-  if (meuNome && (semManifesto || nomeDoPacote(raiz) === meuNome)) return { tipo: "outra", nome: original };
+  const semManifesto = meusNomes.has(path.basename(raiz)) && !fs.existsSync(path.join(raiz, "package.json"));
+  if (semManifesto || meusNomes.has(nomeDoPacote(raiz))) return { tipo: "outra", nome: original };
   return { tipo: "", nome: original };
 }
 

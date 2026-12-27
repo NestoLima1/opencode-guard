@@ -1,7 +1,7 @@
 import { appendFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 
-export type DecisionSource = "prefilter" | "cache" | "clef" | "fallback";
+export type DecisionSource = "prefilter" | "cache" | "judge" | "fallback";
 
 export interface AuditEntry {
   readonly timestamp: string;
@@ -147,7 +147,7 @@ export class AuditLogger {
 
     if (sanitized.source === "cache") this.cacheHits += 1;
     else if (sanitized.source === "prefilter") this.prefilterHits += 1;
-    else if (sanitized.source === "clef") {
+    else if (sanitized.source === "judge") {
       this.clefCalls += 1;
       this.totalClefLatencyMs += sanitized.latencyMs;
     } else if (sanitized.source === "fallback") {

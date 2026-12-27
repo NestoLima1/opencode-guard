@@ -127,7 +127,7 @@ async function setupHarness(
       transform: async (cb: (editor: { add: (def: { name: string; execute: typeof clefCommandExec }) => void }) => void) => {
         cb({
           add(def) {
-            if (def.name === "clef") clefCommandExec = def.execute;
+            if (def.name === "guard") clefCommandExec = def.execute;
           },
         });
         return { dispose: async () => {} };
@@ -200,7 +200,7 @@ async function setupHarness(
       });
     },
     async runClefCommand(sessionID, text) {
-      assert.ok(clefCommandExec, "/clef command must be registered");
+      assert.ok(clefCommandExec, "/guard command must be registered");
       const before = syntheticMessages.length;
       await clefCommandExec({ sessionID, prompt: { text }, delivery: "steer" });
       return syntheticMessages.slice(before).join("\n");
@@ -290,7 +290,7 @@ describe("clef-guard plugin integration", () => {
     });
 
     assert.equal(res.effect, "deny");
-    assert.ok(res.message?.includes("[clef-guard]"));
+    assert.ok(res.message?.includes("[opencode-guard]"));
     assert.equal(calls, 0);
     await harness.dispose();
   });
@@ -304,41 +304,41 @@ describe("clef-guard plugin integration", () => {
     await harness.dispose();
   });
 
-  it("supports runtime toggle and mode changes via /clef command", async () => {
+  it("supports runtime toggle and mode changes via /guard command", async () => {
     let calls = 0;
     const harness = await setupHarness({}, async () => {
       calls += 1;
       return mockClefResponse({ choice: "allow", allow: 0.96, ask: 0.03, deny: 0.01, confidence: 0.92, riskScore: 0.2, secretRisk: 0.02 });
     });
 
-    const offReply = await harness.runClefCommand("sess-1", "/clef off");
+    const offReply = await harness.runClefCommand("sess-1", "/guard off");
     assert.ok(offReply.includes("Disabled"));
 
     const whileOff = await harness.evaluate({ action: "shell", resources: ["npm test"], effect: "ask" });
     assert.equal(whileOff.effect, "ask");
     assert.equal(calls, 0);
 
-    const onReply = await harness.runClefCommand("sess-1", "/clef on");
+    const onReply = await harness.runClefCommand("sess-1", "/guard on");
     assert.ok(onReply.includes("Enabled"));
 
     const whileOn = await harness.evaluate({ action: "shell", resources: ["npm test"], effect: "ask" });
     assert.equal(whileOn.effect, "allow");
     assert.equal(calls, 1);
 
-    const statusReply = await harness.runClefCommand("sess-1", "/clef status");
+    const statusReply = await harness.runClefCommand("sess-1", "/guard status");
     assert.ok(statusReply.includes("status=ON"));
     assert.ok(statusReply.includes("allow=1"));
 
-    const shortcutReply = await harness.runClefCommand("sess-1", "/clef balance");
+    const shortcutReply = await harness.runClefCommand("sess-1", "/guard balance");
     assert.ok(shortcutReply.includes("Mode set to 'balanced'"));
 
-    const strictReply = await harness.runClefCommand("sess-1", "/clef strict");
+    const strictReply = await harness.runClefCommand("sess-1", "/guard strict");
     assert.ok(strictReply.includes("Mode set to 'strict'"));
 
     await harness.dispose();
   });
 
-  it("evaluates through OpenRouter when configured and switches providers live via /clef provider", async () => {
+  it("evaluates through OpenRouter when configured and switches providers live via /guard provider", async () => {
     const urls: string[] = [];
     const models: unknown[] = [];
     const harness = await setupHarness(
@@ -378,26 +378,26 @@ describe("clef-guard plugin integration", () => {
     assert.equal(urls.at(-1), "https://openrouter.ai/api/v1/decisions");
     assert.equal(models.at(-1), "cloudflare/clef");
 
-    const status = await harness.runClefCommand("sess-1", "/clef status");
+    const status = await harness.runClefCommand("sess-1", "/guard status");
     assert.ok(status.includes("provider=openrouter"));
     assert.ok(status.includes("OPENROUTER_API_KEY"));
 
-    const log = await harness.runClefCommand("sess-1", "/clef log");
+    const log = await harness.runClefCommand("sess-1", "/guard log");
     assert.ok(log.includes("choice=allow"));
 
-    const toOllama = await harness.runClefCommand("sess-1", "/clef provider ollama");
+    const toOllama = await harness.runClefCommand("sess-1", "/guard provider ollama");
     assert.ok(toOllama.includes("Provider set to 'ollama'"));
     assert.ok(toOllama.includes("model=clef:27b"));
     await harness.evaluate({ action: "shell", resources: ["npm test"], effect: "ask" });
     assert.equal(urls.at(-1), "https://ollama.com/v1/systemone");
 
-    const toOpenRouter = await harness.runClefCommand("sess-1", "/clef provider openrouter cloudflare/clef-flash");
+    const toOpenRouter = await harness.runClefCommand("sess-1", "/guard provider openrouter cloudflare/clef-flash");
     assert.ok(toOpenRouter.includes("model=cloudflare/clef-flash"));
     await harness.evaluate({ action: "shell", resources: ["npm test"], effect: "ask" });
     assert.equal(urls.at(-1), "https://openrouter.ai/api/v1/decisions");
     assert.equal(models.at(-1), "cloudflare/clef-flash");
 
-    const invalid = await harness.runClefCommand("sess-1", "/clef provider bogus");
+    const invalid = await harness.runClefCommand("sess-1", "/guard provider bogus");
     assert.ok(invalid.includes("Invalid provider"));
 
     await harness.dispose();
@@ -427,7 +427,7 @@ describe("clef-guard plugin integration", () => {
     );
     const action = { action: "shell", resources: ["npm test"], effect: "ask" } as const;
     assert.equal((await harness.evaluate(action)).effect, "allow");
-    await harness.runClefCommand("sess-1", "/clef model ~org/decisor-latest:free");
+    await harness.runClefCommand("sess-1", "/guard model ~org/decisor-latest:free");
     assert.equal((await harness.evaluate(action)).effect, "ask");
     assert.deepEqual(sent, ["liquid/d1.3", "~org/decisor-latest:free"]);
     await harness.dispose();
@@ -468,11 +468,11 @@ describe("clef-guard plugin integration", () => {
     await harness.runContextHook({ system, tools });
 
     assert.equal(system.length, 2, "System instruction should be appended once");
-    assert.ok(system[1]?.text.includes("[clef-guard:explain-commands]"));
+    assert.ok(system[1]?.text.includes("[opencode-guard:explain-commands]"));
     assert.equal(originalBashDesc.description, "Short description of command", "Must not mutate shared schema ref");
 
     const updatedShellProps = tools.shell?.input.properties as Record<string, { description: string }> | undefined;
-    assert.ok(updatedShellProps?.description?.description.includes("[clef-guard]"));
+    assert.ok(updatedShellProps?.description?.description.includes("[opencode-guard]"));
     const issueProps = tools.github_create_issue?.input.properties as Record<string, { description: string }> | undefined;
     assert.equal(issueProps?.description?.description, "Issue body", "Non-shell tool schema should stay untouched");
 
@@ -497,7 +497,7 @@ describe("clef-guard plugin integration", () => {
     assert.ok(capturedState.includes("untrusted claim"));
     assert.ok(capturedState.includes(rawCommand));
 
-    const logReply = await harness.runClefCommand("sess-1", "/clef log");
+    const logReply = await harness.runClefCommand("sess-1", "/guard log");
     assert.ok(logReply.includes('why="Create local .bak backups'));
 
     await harness.afterTool({
@@ -507,7 +507,7 @@ describe("clef-guard plugin integration", () => {
     });
 
     // Disabling explain stops injecting system instruction
-    const explainOff = await harness.runClefCommand("sess-1", "/clef explain off");
+    const explainOff = await harness.runClefCommand("sess-1", "/guard explain off");
     assert.ok(explainOff.includes("DISABLED"));
     const freshSystem: Array<{ type: "text"; text: string }> = [];
     await harness.runContextHook({ system: freshSystem, tools: {} });
@@ -549,7 +549,7 @@ describe("clef-guard plugin integration", () => {
     await harness.runContextHook({ system: [], tools });
     const props = tools.shell.input.properties as Record<string, { type: string; description: string }>;
     assert.equal(props.description?.type, "string");
-    assert.ok(props.description?.description.includes("[clef-guard]"));
+    assert.ok(props.description?.description.includes("[opencode-guard]"));
     assert.deepEqual(tools.shell.input.required, ["command"], "The explanation must stay optional");
     assert.equal("description" in input.properties, false, "Must not mutate the shared schema");
 
@@ -736,7 +736,7 @@ describe("auto mode", () => {
     assert.equal(third.effect, "ask");
     assert.equal(third.message, undefined);
 
-    const summary = await harness.runClefCommand("sess-1", "/clef resumo");
+    const summary = await harness.runClefCommand("sess-1", "/guard resumo");
     assert.match(summary, /Seguradas, não executadas \(2\)/);
     assert.match(summary, /Perguntadas a você \(1\)/);
     await harness.dispose();
@@ -873,7 +873,7 @@ describe("auto mode", () => {
     const before: Array<{ type: "text"; text: string }> = [];
     await harness.runContextHook({ system: before, tools: {} });
     assert.equal(before.length, 0);
-    assert.match(await harness.runClefCommand("sess-1", "/clef auto"), /'auto'/);
+    assert.match(await harness.runClefCommand("sess-1", "/guard auto"), /'auto'/);
     const after: Array<{ type: "text"; text: string }> = [];
     await harness.runContextHook({ system: after, tools: {} });
     await harness.runContextHook({ system: after, tools: {} });

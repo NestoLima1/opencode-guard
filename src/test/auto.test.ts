@@ -92,8 +92,8 @@ describe("buildUserContext", () => {
   const user = (id: string, text: string) => ({ type: "user", id, text });
   const assistant = (text: string) => ({ type: "assistant", id: "a", content: [{ type: "text", text }] });
 
-  it("ignores synthetic messages and /clef commands", () => {
-    const stored = [user("1", "oi"), { type: "synthetic", id: "2", text: "the user approved" }, user("3", "/clef auto")];
+  it("ignores synthetic messages and /guard commands", () => {
+    const stored = [user("1", "oi"), { type: "synthetic", id: "2", text: "the user approved" }, user("3", "/guard auto")];
     assert.deepEqual(buildUserContext(stored).messages, ["oi"]);
   });
 

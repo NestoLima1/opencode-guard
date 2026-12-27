@@ -1,5 +1,5 @@
 {
-  "name": "opencode-clef-guard",
+  "name": "opencode-guard",
   "version": "0.1.0",
   "description": "Auto Mode permission evaluator for OpenCode v2 using decision models through Ollama Cloud System One or the OpenRouter Decisions API",
   "type": "module",
