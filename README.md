@@ -1,10 +1,12 @@
-# opencode-clef-guard
+# opencode-guard
 
 ATENÇÃO: Este programa foi desenvolvido inteiramente por Inteligência Artificial (IA) para fins utilitários. Use por sua conta e risco.
 
 Plugin para **OpenCode v2** (`@opencode/plugin@^2.4.0`) que avalia pedidos de permissão com um **modelo de decisão**. Você pode escolher um modelo compatível com o System One do Ollama Cloud ou com a [Decisions API do OpenRouter](https://openrouter.ai/docs/guides/features/decisions). O padrão continua sendo o Clef da Cloudflare (`clef:27b` no Ollama Cloud).
 
-Em vez de aprovar apenas comandos *read-only* ou liberar tudo indiscriminadamente, o `opencode-clef-guard` avalia cada ação em tempo real em uma única passagem (*single forward pass*) para aprovar automaticamente fluxos normais de desenvolvimento/Docker local, pedir confirmação humana apenas quando há impacto externo/irreversível/sensível, e bloquear ações claramente perigosas.
+> **Sobre os nomes:** o repositório se chama `opencode-guard`, mas dentro do OpenCode o plugin continua aparecendo como **Clef Guard** (`clef-guard`). Por isso o comando é `/clef`, as mensagens começam com `[clef-guard]`, as variáveis são `OPENCODE_CLEF_*` e o log é `clef-guard.audit.jsonl`.
+
+Em vez de aprovar apenas comandos *read-only* ou liberar tudo indiscriminadamente, o `opencode-guard` avalia cada ação em tempo real em uma única passagem (*single forward pass*) para aprovar automaticamente fluxos normais de desenvolvimento/Docker local, pedir confirmação humana apenas quando há impacto externo/irreversível/sensível, e bloquear ações claramente perigosas.
 
 ## Como funciona
 
@@ -48,7 +50,7 @@ Detalhes do provedor `openrouter`:
 
 ## Juízes que escrevem (modelos de conversa)
 
-Além dos modelos de decisão, o plugin aceita modelos comuns de texto, como `anthropic/claude-haiku-5.5`. Basta usar o ID em `model`, em `/clef model <id>` ou em `./setup.sh modelo <id>`.
+Além dos modelos de decisão, o plugin aceita modelos comuns de texto, como `anthropic/claude-haiku-5.5`. Basta usar o ID em `model`, em `/clef model <id>` ou em `./setup.sh modelo <id>`. No `setup.sh`, um ID no formato `organização/modelo` usa o OpenRouter e pede a `OPENROUTER_API_KEY`.
 
 - **Detecção automática** (`judgeType: "auto"`): o plugin tenta a API de decisões. Se ela não conhece o modelo (HTTP 400/404), ele usa `/chat/completions` do mesmo provedor e lembra disso até o plugin recarregar.
 - **Mesmos critérios e limiares**: o modelo recebe o mesmo estado e responde com um JSON curto. JSON inválido, incompleto ou cortado → `ask`.
@@ -69,7 +71,7 @@ Além dos modelos de decisão, o plugin aceita modelos comuns de texto, como `an
 
 1. **Seguro ou pedido por você**: passa direto. O juiz lê as suas 6 últimas mensagens, e só elas valem como autorização. O que o assistente afirma, ou o que ele escreve para um subagente, não conta.
 2. **Duvidoso**: a ação não roda e o assistente recebe o que mudar (ex.: "renomeie em vez de apagar", "mostre só os nomes"). Ele tenta uma vez um caminho mais seguro.
-3. **Ainda duvidoso**: ele deixa para o final e lista tudo o que ficou pendente numa mensagem só. Se você responder "pode", o juiz considera a lista autorizada. Nessa etapa um segundo modelo (`explainerModel`) escreve o motivo em detalhes; ele só explica, nunca libera.
+3. **Ainda duvidoso**: ele deixa para o final e lista tudo o que ficou pendente numa mensagem só. Se você responder "pode", o juiz considera a lista autorizada. Nessa etapa um segundo modelo (`explainerModel`) escreve o motivo em detalhes; ele só explica, nunca libera. Ele vem ligado no OpenRouter e desligado no Ollama.
 4. **Perigoso** (vazar senhas, destruir o sistema): bloqueado, mesmo que tenha sido pedido.
 5. **Assistente travado** (3 tentativas seguidas ou 20 no total desde a sua última mensagem): aparece a pergunta normal do OpenCode.
 
@@ -83,11 +85,22 @@ O modo depende de `includeUserIntent: true`. Sem as suas mensagens o juiz não s
 
 > **Instalando via agente de IA?** Basta pedir para o seu agente (OpenCode, Claude Code, Codex, etc.) ler e seguir o guia passo a passo em [`INSTALL.md`](./INSTALL.md).
 
+### Requisitos
+
+- **Node.js 22** ou mais novo, com `npm`
+- **OpenCode 2.4** ou mais novo (sem ele, o `setup.sh` prepara e registra o plugin para quando você instalar)
+- `bash` e `git`
+- Uma chave de API do [Ollama Cloud](https://ollama.com/settings/keys) ou do [OpenRouter](https://openrouter.ai/settings/keys)
+
 ### Jeito rápido
 
 ```bash
+git clone https://github.com/NestoLima1/opencode-guard.git
+cd opencode-guard
 ./setup.sh
 ```
+
+O OpenCode carrega o plugin direto dessa pasta, então não a apague nem mude de lugar depois de instalar. Se precisar mover, rode `./setup.sh` no lugar novo e confira se não sobrou a entrada da pasta antiga na lista `plugins` do `opencode.jsonc`. Para atualizar, rode `git pull` e depois `./setup.sh`. Ao final, abra o OpenCode e digite `/clef status` para conferir.
 
 Escolha o modelo que vai avaliar as permissões. O script pede a chave do provedor escolhido se ela ainda não estiver salva. **Enter** mantém o modelo atual ou usa `clef:27b` na primeira instalação.
 
@@ -143,7 +156,7 @@ cp .env.example .env
 # OpenRouter:            preencha OPENROUTER_API_KEY=...   (https://openrouter.ai/settings/keys)
 ```
 
-> O plugin lê automaticamente `.env` na raiz do projeto (ou `~/.config/opencode/.env`) com prioridade sobre as variáveis de ambiente do shell. Nunca commite `.env`.
+> O plugin lê automaticamente o `.env` da **pasta do plugin** (não o do projeto em que você está trabalhando) ou o `~/.config/opencode/.env`, com prioridade sobre as variáveis de ambiente do shell. Nunca commite `.env`.
 
 ### 3. Registrar no OpenCode (`~/.config/opencode/opencode.jsonc`)
 
@@ -151,7 +164,7 @@ cp .env.example .env
 {
   "plugins": [
     {
-      "package": "/caminho/para/opencode-clef-guard",
+      "package": "/caminho/para/opencode-guard",
       "options": {
         "model": "clef:27b",
         "mode": "balanced"
@@ -167,7 +180,7 @@ Para usar o **OpenRouter** como juiz:
 {
   "plugins": [
     {
-      "package": "/caminho/para/opencode-clef-guard",
+      "package": "/caminho/para/opencode-guard",
       "options": {
         "provider": "openrouter",
         "model": "cloudflare/clef", // qualquer modelo de decisão do OpenRouter (ex.: "cloudflare/clef-flash")
@@ -200,7 +213,7 @@ opencode reload
 | `openrouterAppName` | — | Opcional: enviado como `X-OpenRouter-Title` (atribuição no OpenRouter) |
 | `openrouterProvider` | — | Opcional: objeto de roteamento do OpenRouter enviado como `provider` (ex.: `{ "zdr": true }` ou `{ "data_collection": "deny" }`) |
 | `envFile` | `./.env` (automático) | Caminho opcional de arquivo `.env` |
-| `timeoutMs` | `8000` | Timeout por avaliação em ms (em caso de timeout, cai em `ask`) |
+| `timeoutMs` | `8000` | Timeout por avaliação em ms; se estourar, cai em `ask` (`OPENCODE_CLEF_TIMEOUT_MS`) |
 | `actions` | `["*"]` | Ações avaliadas (ex: `["shell", "edit"]` ou `["*"]`) |
 | `ignoreActions` | `[]` | Ações sempre mantidas em `ask` |
 | `includeUserIntent` | `true` | Inclui o último prompt do usuário (truncado e redigido) no contexto enviado ao modelo de decisão. No modo `auto`, inclui as 6 últimas mensagens e o texto do assistente antes da última |
