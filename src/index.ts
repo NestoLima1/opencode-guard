@@ -47,14 +47,14 @@ const MAX_SESSION_DEPTH = 10;
 const TEMP_DIRS = ["/tmp", "/var/tmp", os.tmpdir()];
 const GUARD_MODES = "strict | balanced | permissive | auto";
 
-const EXPLAIN_INSTRUCTION_MARKER = "[clef-guard:explain-commands]";
+const EXPLAIN_INSTRUCTION_MARKER = "[opencode-guard:explain-commands]";
 const EXPLAIN_SYSTEM_INSTRUCTION = `${EXPLAIN_INSTRUCTION_MARKER}
 When calling shell/bash/command tools, ALWAYS write a clear, specific \`description\` stating BOTH:
 1. WHAT the command or script does (including what any inline script, \`docker exec\` payload, or pipeline actually performs), and
 2. WHY you are running it for the user's current task.
 Avoid vague descriptions like "Run command", "Execute script", or "Check status". Keep it concise (1-2 sentences).`;
 
-const TOOL_DESCRIPTION_MARKER = "[clef-guard]";
+const TOOL_DESCRIPTION_MARKER = "[opencode-guard]";
 const TOOL_DESCRIPTION_SUFFIX = ` ${TOOL_DESCRIPTION_MARKER} Always state clearly BOTH what the command/script does (especially inside docker exec or inline scripts) and why you are running it.`;
 
 interface CapturedToolCall {
@@ -156,19 +156,19 @@ function formatStatus(config: ClefGuardConfig, audit: AuditLogger, env?: NodeJS.
   const stats = audit.getStats();
   const hasKey = Boolean(resolveApiKey(config, env));
   return [
-    `[clef-guard] status=${config.enabled ? "ON" : "OFF"} | mode=${config.mode} | provider=${config.provider} | model=${config.model} | judge=${usesChatJudge(config) ? "chat" : config.judgeType} | explain=${config.explainCommands ? "ON" : "OFF"}`,
+    `[opencode-guard] status=${config.enabled ? "ON" : "OFF"} | mode=${config.mode} | provider=${config.provider} | model=${config.model} | judge=${usesChatJudge(config) ? "chat" : config.judgeType} | explain=${config.explainCommands ? "ON" : "OFF"}`,
     `Endpoint: ${config.endpoint}`,
     `API key (${config.apiKeyEnv}): ${hasKey ? "configured" : "MISSING (fail-safe -> ask)"}`,
-    `Stats: total=${stats.total} allow=${stats.allowed} ask=${stats.asked} deny=${stats.denied} | prefilter=${stats.prefilterHits} cache=${stats.cacheHits} clef=${stats.clefCalls} errors=${stats.errors} avgLatency=${stats.avgClefLatencyMs}ms`,
+    `Stats: total=${stats.total} allow=${stats.allowed} ask=${stats.asked} deny=${stats.denied} | prefilter=${stats.prefilterHits} cache=${stats.cacheHits} calls=${stats.clefCalls} errors=${stats.errors} avgLatency=${stats.avgClefLatencyMs}ms`,
     `Audit log: ${config.auditLogPath === false ? "disabled" : config.auditLogPath}`,
-    `Commands: /clef status | on | off | mode <strict|balanced|permissive|auto> | provider <ollama|openrouter> [model] | explain <on|off> | model <id> | cache clear | log | resumo`,
+    `Commands: /guard status | on | off | mode <strict|balanced|permissive|auto> | provider <ollama|openrouter> [model] | explain <on|off> | model <id> | cache clear | log | resumo`,
   ].join("\n");
 }
 
 function formatRecentLog(audit: AuditLogger, limit = 10): string {
   const entries = audit.getRecent(limit);
   if (entries.length === 0) {
-    return "[clef-guard] No decisions recorded in this session yet.";
+    return "[opencode-guard] No decisions recorded in this session yet.";
   }
   const lines = entries.map((entry) => {
     const resourcePreview = entry.resources.join(", ").slice(0, 80);
@@ -178,7 +178,7 @@ function formatRecentLog(audit: AuditLogger, limit = 10): string {
       : "";
     return `${entry.timestamp} | ${entry.effect.toUpperCase().padEnd(5)} | ${entry.source.padEnd(9)} | ${entry.action}: ${resourcePreview}${explanationStr}${metricStr} (${entry.latencyMs}ms)`;
   });
-  return [`[clef-guard] Last ${entries.length} decisions:`, ...lines].join("\n");
+  return [`[opencode-guard] Last ${entries.length} decisions:`, ...lines].join("\n");
 }
 
 function normalizeGuardModeArg(raw?: string): GuardMode | undefined {
@@ -197,18 +197,18 @@ function handleClefCommand(
   summary: () => string,
   env?: NodeJS.ProcessEnv,
 ): string {
-  // Invocation prompt.text may be "/clef status" or just "status" depending on host command parser
-  const trimmed = rawText.trim().replace(/^\/clef\b/i, "").trim();
+  // Invocation prompt.text may be "/guard status" or just "status" depending on host command parser
+  const trimmed = rawText.trim().replace(/^\/guard\b/i, "").trim();
   const parts = trimmed ? trimmed.split(/\s+/) : [];
   const sub = (parts[0] ?? "status").toLowerCase();
   const arg = parts[1];
 
-  // Allow direct mode shortcuts like "/clef balanced", "/clef balance", "/clef strict", "/clef auto"
+  // Allow direct mode shortcuts like "/guard balanced", "/guard balance", "/guard strict", "/guard auto"
   const directMode = normalizeGuardModeArg(sub);
   if (directMode) {
     applyModePreset(config, directMode);
     cache.clear();
-    return `[clef-guard] Mode set to '${directMode}' (cache cleared).`;
+    return `[opencode-guard] Mode set to '${directMode}' (cache cleared).`;
   }
 
   switch (sub) {
@@ -217,59 +217,59 @@ function handleClefCommand(
     case "on":
     case "enable":
       config.enabled = true;
-      return `[clef-guard] Enabled (mode=${config.mode}, model=${config.model}).`;
+      return `[opencode-guard] Enabled (mode=${config.mode}, model=${config.model}).`;
     case "off":
     case "disable":
       config.enabled = false;
-      return "[clef-guard] Disabled. All 'ask' permissions will prompt you manually.";
+      return "[opencode-guard] Disabled. All 'ask' permissions will prompt you manually.";
     case "mode": {
       const resolvedMode = normalizeGuardModeArg(arg);
       if (!resolvedMode) {
-        return `[clef-guard] Invalid mode '${arg ?? ""}'. Use: ${GUARD_MODES}`;
+        return `[opencode-guard] Invalid mode '${arg ?? ""}'. Use: ${GUARD_MODES}`;
       }
       applyModePreset(config, resolvedMode);
       cache.clear();
-      return `[clef-guard] Mode set to '${resolvedMode}' (cache cleared).`;
+      return `[opencode-guard] Mode set to '${resolvedMode}' (cache cleared).`;
     }
     case "explain": {
       const toggle = arg?.toLowerCase();
       if (toggle === "on" || toggle === "enable" || toggle === "true") {
         config.explainCommands = true;
-        return "[clef-guard] Command explanations ENABLED (OpenCode model will explain what & why for shell commands).";
+        return "[opencode-guard] Command explanations ENABLED (OpenCode model will explain what & why for shell commands).";
       }
       if (toggle === "off" || toggle === "disable" || toggle === "false") {
         config.explainCommands = false;
-        return "[clef-guard] Command explanations DISABLED.";
+        return "[opencode-guard] Command explanations DISABLED.";
       }
-      return `[clef-guard] Command explanations are currently ${config.explainCommands ? "ON" : "OFF"}. Use: /clef explain <on|off>`;
+      return `[opencode-guard] Command explanations are currently ${config.explainCommands ? "ON" : "OFF"}. Use: /guard explain <on|off>`;
     }
     case "provider": {
       if (!arg || !arg.trim()) {
-        return `[clef-guard] Current provider: ${config.provider} (model=${config.model}). Usage: /clef provider <ollama|openrouter> [model]`;
+        return `[opencode-guard] Current provider: ${config.provider} (model=${config.model}). Usage: /guard provider <ollama|openrouter> [model]`;
       }
       const provider = normalizeProvider(arg);
       if (!provider) {
-        return `[clef-guard] Invalid provider '${arg}'. Use: ollama | openrouter`;
+        return `[opencode-guard] Invalid provider '${arg}'. Use: ollama | openrouter`;
       }
       applyProvider(config, provider, parts[2]);
       cache.clear();
       const hasKey = Boolean(resolveApiKey(config, env));
-      return `[clef-guard] Provider set to '${provider}' (model=${config.model}, key ${config.apiKeyEnv}: ${hasKey ? "configured" : "MISSING -> fail-safe ask"}; cache cleared).`;
+      return `[opencode-guard] Provider set to '${provider}' (model=${config.model}, key ${config.apiKeyEnv}: ${hasKey ? "configured" : "MISSING -> fail-safe ask"}; cache cleared).`;
     }
     case "model": {
       if (!arg || !arg.trim()) {
-        return `[clef-guard] Current model: ${config.model} (provider=${config.provider}). Usage: /clef model <decision-model-id>`;
+        return `[opencode-guard] Current model: ${config.model} (provider=${config.provider}). Usage: /guard model <decision-model-id>`;
       }
       config.model = arg.trim();
       cache.clear();
-      return `[clef-guard] Model set to '${config.model}' (cache cleared).`;
+      return `[opencode-guard] Model set to '${config.model}' (cache cleared).`;
     }
     case "cache": {
       if (arg?.toLowerCase() === "clear") {
         cache.clear();
-        return "[clef-guard] Allow decision cache cleared.";
+        return "[opencode-guard] Allow decision cache cleared.";
       }
-      return `[clef-guard] Cache TTL is ${config.cacheTtlMs}ms. Use '/clef cache clear' to clear.`;
+      return `[opencode-guard] Cache TTL is ${config.cacheTtlMs}ms. Use '/guard cache clear' to clear.`;
     }
     case "log":
     case "logs": {
@@ -280,7 +280,7 @@ function handleClefCommand(
     case "summary":
       return config.mode === "auto"
         ? summary()
-        : "[clef-guard] O resumo existe só no modo auto. Use '/clef log' para ver as últimas decisões.";
+        : "[opencode-guard] O resumo existe só no modo auto. Use '/guard log' para ver as últimas decisões.";
     default:
       return formatStatus(config, audit, env);
   }
@@ -288,7 +288,7 @@ function handleClefCommand(
 
 export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.Plugin {
   return Plugin.define({
-    id: "clef-guard",
+    id: "opencode-guard",
     async setup(ctx) {
       const config = resolveConfig(ctx.options, deps.env);
       const audit = new AuditLogger(config.auditLogPath);
@@ -302,7 +302,7 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
 
       const rememberIntent = (sessionID: string, text: string): void => {
         const clean = text.trim();
-        if (!clean || clean.startsWith("/clef")) return;
+        if (!clean || /^\/guard(\s|$)/i.test(clean)) return;
         const prompts = promptsBySession.get(sessionID) ?? [];
         prompts.push(clean);
         promptsBySession.set(sessionID, prompts.slice(-MAX_USER_MESSAGES));
@@ -464,7 +464,7 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
           evalCtx.effect = prefilter.effect;
           // Only set message on deny; mutating message on "ask" replaces OpenCode's native command preview
           if (prefilter.effect === "deny") {
-            evalCtx.message = autoMode ? stopMessage("block", `${reason}.`) : `[clef-guard] ${reason}`;
+            evalCtx.message = autoMode ? stopMessage("block", `${reason}.`) : `[opencode-guard] ${reason}`;
           }
           record({
             source: "prefilter",
@@ -592,7 +592,7 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
 
         const { response } = queryResult;
         const judged = {
-          source: "clef",
+          source: "judge",
           model: response.model || config.model,
           provider: config.provider,
           context,
@@ -626,7 +626,7 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
         evalCtx.effect = verdict.effect;
         // Only set message on deny so the AI sees why it was blocked; keep native UI command preview on ask
         if (verdict.effect === "deny") {
-          evalCtx.message = `[clef-guard] ${verdict.reason}`;
+          evalCtx.message = `[opencode-guard] ${verdict.reason}`;
         }
         if (verdict.effect === "allow") {
           if (user) tracker.approved(user, label);
@@ -639,8 +639,8 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
 
       const cmdReg = await ctx.command.transform((editor) => {
         editor.add({
-          name: "clef",
-          description: "Controla o Clef Auto-Guard (status | on | off | mode | provider | explain | model | log | resumo)",
+          name: "guard",
+          description: "Controla o OpenCode Guard (status | on | off | mode | provider | explain | model | log | resumo)",
           execute: async (invocation) => {
             const sessionID = String(invocation.sessionID);
             const rootID = (await findRootSession(sessionID)) ?? sessionID;

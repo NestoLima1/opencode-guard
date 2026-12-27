@@ -155,4 +155,13 @@ describe("clef-client", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("reads OPENCODE_GUARD_* and still accepts the previous OPENCODE_CLEF_* names", () => {
+    assert.equal(resolveConfig({}, { OPENCODE_CLEF_MODE: "strict" }).mode, "strict");
+    assert.equal(resolveConfig({}, { OPENCODE_CLEF_MODE: "strict", OPENCODE_GUARD_MODE: "auto" }).mode, "auto");
+    const config = resolveConfig({}, {});
+    const key = (env: NodeJS.ProcessEnv) => resolveApiKey(config, env, { disableDotEnv: true });
+    assert.equal(key({ OPENCODE_CLEF_API_KEY: "old" }), "old");
+    assert.equal(key({ OPENCODE_CLEF_API_KEY: "old", OPENCODE_GUARD_API_KEY: "new" }), "new");
+  });
 });

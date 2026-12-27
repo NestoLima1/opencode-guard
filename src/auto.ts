@@ -154,11 +154,11 @@ export class AutoTracker {
     return step;
   }
 
-  /** What happened since the last user message, for `/clef resumo`. */
+  /** What happened since the last user message, for `/guard resumo`. */
   summary(sessionID: string): string {
     const state = this.sessions.get(sessionID);
     if (!state || (state.approvedCount === 0 && state.stopped.size === 0)) {
-      return "[clef-guard] Nenhuma ação avaliada no modo auto desde a sua última mensagem.";
+      return "[opencode-guard] Nenhuma ação avaliada no modo auto desde a sua última mensagem.";
     }
     const stopped = [...state.stopped.values()];
     const list = (title: string, items: readonly string[], count = items.length) =>
@@ -168,7 +168,7 @@ export class AutoTracker {
     const withStep = (...steps: AutoStep[]) =>
       stopped.filter((item) => item.step && steps.includes(item.step)).map((item) => `${item.label} — ${item.guidance}`);
     return [
-      "[clef-guard] Desde a sua última mensagem:",
+      "[opencode-guard] Desde a sua última mensagem:",
       ...list("Liberadas sem perguntar", [...state.approved], state.approvedCount),
       ...list("Seguradas, não executadas", withStep("redo", "defer")),
       ...list("Bloqueadas por segurança", withStep("block")),
@@ -191,10 +191,10 @@ const NEXT_STEP: Readonly<Record<Exclude<AutoStep, "prompt">, string>> = {
 /** Text returned to the assistant as the error of the action that did not run. */
 export function stopMessage(step: Exclude<AutoStep, "prompt">, guidance: string, explanation?: string): string {
   const details = explanation ? ` Detalhes: ${explanation}` : "";
-  return `[clef-guard] Ação não executada. ${guidance}${details} ${NEXT_STEP[step]}`;
+  return `[opencode-guard] Ação não executada. ${guidance}${details} ${NEXT_STEP[step]}`;
 }
 
-export const AUTO_INSTRUCTION_MARKER = "[clef-guard:auto]";
+export const AUTO_INSTRUCTION_MARKER = "[opencode-guard:auto]";
 export const AUTO_SYSTEM_INSTRUCTION = `${AUTO_INSTRUCTION_MARKER}
 A permission judge reviews your actions and the user is rarely prompted. When an action is held:
 - Follow the guidance in the error once, with a safer or reversible alternative. Never work around it with another tool, script or encoding.
@@ -226,7 +226,7 @@ interface StoredMessage {
 export function buildUserContext(stored: unknown, prompts: readonly string[] = []): UserContext {
   const items: ReadonlyArray<StoredMessage | undefined> = Array.isArray(stored) ? stored : [];
   const textOf = (item: StoredMessage | undefined): string =>
-    item?.type === "user" && typeof item.text === "string" && !item.text.trim().startsWith("/clef") ? item.text.trim() : "";
+    item?.type === "user" && typeof item.text === "string" && !/^\/guard(\s|$)/i.test(item.text.trim()) ? item.text.trim() : "";
   const texts = items.map(textOf).filter(Boolean);
 
   const lastKnown = prompts.findLastIndex((prompt) => texts.includes(prompt));

@@ -66,7 +66,7 @@ export interface ClefGuardConfig {
   openrouterAppName?: string;
   /** Optional OpenRouter provider routing preferences sent as `provider` (e.g. `{ "zdr": true }`). */
   openrouterProvider?: Readonly<Record<string, unknown>>;
-  /** Settings to restore per provider when switching live with `/clef provider <id>`. */
+  /** Settings to restore per provider when switching live with `/guard provider <id>`. */
   providerProfiles: Record<ClefProvider, ProviderSettings>;
 }
 
@@ -144,7 +144,7 @@ export const PROVIDER_LABELS: Record<ClefProvider, string> = {
 };
 export const DEFAULT_TIMEOUT_MS = 8000;
 export const DEFAULT_CACHE_TTL_MS = 60_000;
-export const DEFAULT_AUDIT_LOG_PATH = "~/.config/opencode/clef-guard.audit.jsonl";
+export const DEFAULT_AUDIT_LOG_PATH = "~/.config/opencode/opencode-guard.audit.jsonl";
 
 export function isGuardMode(value: unknown): value is GuardMode {
   return value === "strict" || value === "balanced" || value === "permissive" || value === "auto";
@@ -199,11 +199,16 @@ function asBoolean(value: unknown): boolean | undefined {
   return undefined;
 }
 
+/** `OPENCODE_GUARD_<name>`, falling back to the variable's name from before the rename. */
+function guardEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  return env[`OPENCODE_GUARD_${name}`] ?? env[`OPENCODE_CLEF_${name}`];
+}
+
 export function resolveConfig(
   rawOptions: Readonly<Record<string, unknown>> = {},
   env: NodeJS.ProcessEnv = process.env,
 ): ClefGuardConfig {
-  const modeCandidate = env.OPENCODE_CLEF_MODE ?? rawOptions.mode;
+  const modeCandidate = guardEnv(env, "MODE") ?? rawOptions.mode;
   const mode: GuardMode = isGuardMode(modeCandidate) ? modeCandidate : "balanced";
   const baseThresholds = MODE_PRESETS[mode];
 
@@ -224,24 +229,24 @@ export function resolveConfig(
     minDenyRiskScore: asFiniteNumber(rawThresholds.minDenyRiskScore) ?? baseThresholds.minDenyRiskScore,
   };
 
-  const enabled = asBoolean(env.OPENCODE_CLEF_ENABLED) ?? asBoolean(rawOptions.enabled) ?? true;
+  const enabled = asBoolean(guardEnv(env, "ENABLED")) ?? asBoolean(rawOptions.enabled) ?? true;
   const provider =
-    normalizeProvider(env.OPENCODE_CLEF_PROVIDER) ?? normalizeProvider(rawOptions.provider) ?? DEFAULT_PROVIDER;
+    normalizeProvider(guardEnv(env, "PROVIDER")) ?? normalizeProvider(rawOptions.provider) ?? DEFAULT_PROVIDER;
   const providerDefaults = PROVIDER_DEFAULTS[provider];
   const model =
-    nonEmptyString(env.OPENCODE_CLEF_MODEL) ?? nonEmptyString(rawOptions.model) ?? providerDefaults.model;
+    nonEmptyString(guardEnv(env, "MODEL")) ?? nonEmptyString(rawOptions.model) ?? providerDefaults.model;
   const endpoint =
-    nonEmptyString(env.OPENCODE_CLEF_ENDPOINT) ?? nonEmptyString(rawOptions.endpoint) ?? providerDefaults.endpoint;
+    nonEmptyString(guardEnv(env, "ENDPOINT")) ?? nonEmptyString(rawOptions.endpoint) ?? providerDefaults.endpoint;
   const apiKeyEnv = nonEmptyString(rawOptions.apiKeyEnv) ?? providerDefaults.apiKeyEnv;
   const envFile =
     typeof rawOptions.envFile === "string" && rawOptions.envFile.trim().length > 0
       ? expandHomePath(rawOptions.envFile.trim())
       : undefined;
 
-  const judgeCandidate = env.OPENCODE_CLEF_JUDGE_TYPE ?? rawOptions.judgeType;
+  const judgeCandidate = guardEnv(env, "JUDGE_TYPE") ?? rawOptions.judgeType;
   const judgeType: JudgeType = judgeCandidate === "decision" || judgeCandidate === "chat" ? judgeCandidate : "auto";
 
-  const timeoutCandidate = asFiniteNumber(env.OPENCODE_CLEF_TIMEOUT_MS) ?? asFiniteNumber(rawOptions.timeoutMs);
+  const timeoutCandidate = asFiniteNumber(guardEnv(env, "TIMEOUT_MS")) ?? asFiniteNumber(rawOptions.timeoutMs);
   const timeoutMs = timeoutCandidate !== undefined && timeoutCandidate >= 500 ? timeoutCandidate : DEFAULT_TIMEOUT_MS;
 
   const cacheTtlCandidate = asFiniteNumber(rawOptions.cacheTtlMs);
@@ -251,7 +256,7 @@ export function resolveConfig(
   const ignoreActions = asStringArray(rawOptions.ignoreActions) ?? [];
   const includeUserIntent = asBoolean(rawOptions.includeUserIntent) ?? true;
   const explainCommands =
-    asBoolean(env.OPENCODE_CLEF_EXPLAIN_COMMANDS) ?? asBoolean(rawOptions.explainCommands) ?? true;
+    asBoolean(guardEnv(env, "EXPLAIN_COMMANDS")) ?? asBoolean(rawOptions.explainCommands) ?? true;
 
   const includeScriptContents = asBoolean(rawOptions.includeScriptContents) ?? true;
 
@@ -320,7 +325,7 @@ export function applyModePreset(config: ClefGuardConfig, mode: GuardMode): void 
  * (the configured ones for the startup provider, defaults otherwise) and optionally overrides the model.
  */
 export function applyProvider(config: ClefGuardConfig, provider: ClefProvider, model?: string): void {
-  // Remember the current provider's settings so switching back restores them (including live /clef model changes)
+  // Remember the current provider's settings so switching back restores them (including live /guard model changes)
   config.providerProfiles[config.provider] = {
     model: config.model,
     endpoint: config.endpoint,
@@ -377,7 +382,10 @@ export function resolveApiKey(
       try {
         if (!existsSync(filePath)) continue;
         const parsed = parseDotEnv(readFileSync(filePath, "utf8"));
-        const fromFile = parsed.OPENCODE_CLEF_API_KEY?.trim() || parsed[config.apiKeyEnv]?.trim();
+        const fromFile =
+          parsed.OPENCODE_GUARD_API_KEY?.trim() ||
+          parsed.OPENCODE_CLEF_API_KEY?.trim() ||
+          parsed[config.apiKeyEnv]?.trim();
         if (fromFile) return fromFile;
       } catch {
         // Ignore unreadable .env files and continue fallback chain
@@ -386,7 +394,7 @@ export function resolveApiKey(
   }
 
   // 2. Fallback to process environment variables
-  const override = env.OPENCODE_CLEF_API_KEY?.trim();
+  const override = env.OPENCODE_GUARD_API_KEY?.trim() || env.OPENCODE_CLEF_API_KEY?.trim();
   if (override) return override;
   const primary = env[config.apiKeyEnv]?.trim();
   if (primary) return primary;
