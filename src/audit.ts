@@ -16,7 +16,7 @@ export interface AuditEntry {
   readonly provider?: string;
   readonly mode?: string;
   /** `auto` mode: what happened to an action that was not approved. */
-  readonly step?: "redo" | "defer" | "block" | "prompt";
+  readonly step?: "redo" | "defer" | "block" | "prompt" | "rejected";
   readonly signals?: Readonly<Record<string, number>>;
   /** What the decision model actually received, so gaps in its context show up in the log. */
   readonly context?: {
@@ -69,7 +69,11 @@ const VARIABLE_REFERENCE = /^\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})$/;
  * Redacts only the literal part of an assigned value. Whatever the shell would execute
  * (`TOKEN=$(cmd)`, `TOKEN=x|cmd`) stays visible, otherwise a secret-looking name could hide a command.
  */
-function redactAssignedValue(raw: string): { readonly text: string; readonly hidCode: boolean } {
+function redactAssignedValue(
+  raw: string,
+  prefix: string,
+  rest: string,
+): { readonly text: string; readonly hidCode: boolean } {
   const quote = raw[0] === '"' || raw[0] === "'" ? raw[0] : "";
   const closing = quote && raw.length > 1 && raw.endsWith(quote) ? quote : "";
   const inner = raw.slice(quote.length, raw.length - closing.length);
@@ -78,9 +82,15 @@ function redactAssignedValue(raw: string): { readonly text: string; readonly hid
   const literal = activeAt < 0 ? inner : inner.slice(0, activeAt);
   const active = activeAt < 0 ? "" : inner.slice(activeAt);
   if (literal === "" || VARIABLE_REFERENCE.test(literal)) return { text: raw, hidCode: false };
+  const name = prefix.match(/([A-Za-z_][A-Za-z0-9_]*)["']?\s*[=:]\s*$/)?.[1];
+  // A closed value like API_KEY="minha chave" is plain data, not a command. It only becomes code
+  // when a later $VAR/${VAR} expands it unquoted (e.g. MY_TOKEN='rm -r x' && $MY_TOKEN).
+  const expandedLater = name ? new RegExp(`\\$\\{?${name}(?![A-Za-z0-9_])`).test(rest) : false;
+  const unclosedQuote = quote !== "" && closing === "";
+  const hidCode = expandedLater || /[|&<>();`]/.test(literal) || (unclosedQuote && /\s/.test(literal));
   return {
     text: `${quote}[REDACTED]${active}${closing}`,
-    hidCode: /[\s`|&<>;]|\$[({]/.test(literal),
+    hidCode,
   };
 }
 
@@ -94,13 +104,14 @@ export function redactSecretsDetailed(input: string): { readonly text: string; r
   for (const [pattern, replacement] of SECRET_PATTERNS) {
     text = text.replace(pattern, replacement);
   }
-  text = text.replace(SECRET_ASSIGNMENT_PATTERN, (_match, prefix: string, value: string, offset: number, whole: string) => {
+  text = text.replace(SECRET_ASSIGNMENT_PATTERN, (match, prefix: string, value: string, offset: number, whole: string) => {
     if (NAME_ONLY_QUOTE.test(value) && prefix.endsWith("=") && /["']\^?$/.test(whole.slice(0, offset))) {
       const rest = redactSecretsDetailed(value.slice(1));
       hidCode ||= rest.hidCode;
       return prefix + value[0] + rest.text;
     }
-    const redacted = redactAssignedValue(value);
+    const restOfInput = whole.slice(offset + match.length);
+    const redacted = redactAssignedValue(value, prefix, restOfInput);
     hidCode ||= redacted.hidCode;
     return prefix + redacted.text;
   });

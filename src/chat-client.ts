@@ -2,7 +2,7 @@ import { redactSecrets } from "./audit.js";
 import type { ClefQueryResult, ClefSystemOneResponse } from "./clef-client.js";
 import { resolveApiKey, type ClefGuardConfig } from "./config.js";
 import { buildOpenRouterHeaders, readErrorMessage } from "./openrouter-client.js";
-import { AUTO_QUESTIONS, AUTO_SIGNALS, SYSTEM_ONE_QUESTIONS, type AutoSignals } from "./questions.js";
+import { AUTO_QUESTIONS, AUTO_SIGNALS, SYSTEM_ONE_QUESTIONS } from "./questions.js";
 
 /**
  * Chat judges: ordinary text models (e.g. `anthropic/claude-haiku-5.5`) behind an OpenAI-compatible
@@ -13,7 +13,7 @@ import { AUTO_QUESTIONS, AUTO_SIGNALS, SYSTEM_ONE_QUESTIONS, type AutoSignals } 
  * Anything that is not a complete, valid verdict becomes an error, and errors fail safe to `ask`.
  */
 
-const MAX_OUTPUT_TOKENS = 1_500;
+const MAX_OUTPUT_TOKENS = 4_000;
 const MAX_REASON_CHARS = 300;
 const MAX_EXPLANATION_CHARS = 600;
 const MAX_EXPLAIN_MS = 5_000;
@@ -84,12 +84,14 @@ export function parseChatVerdict(content: unknown, model: string): ClefSystemOne
     ask: choice === "ask" ? confidence : rest,
     deny: choice === "deny" ? confidence : choice === "ask" ? rest / 2 : 0,
   };
-  const signals = AUTO_SIGNALS.map((name) => [name, verdict[name]] as const);
+  const validSignals: Partial<Record<(typeof AUTO_SIGNALS)[number], number>> = {};
+  for (const name of AUTO_SIGNALS) {
+    const value = verdict[name];
+    if (inRange(value, 1)) validSignals[name] = value;
+  }
   return {
     model,
-    signals: signals.every(([, value]) => inRange(value, 1))
-      ? (Object.fromEntries(signals) as AutoSignals)
-      : undefined,
+    signals: Object.keys(validSignals).length > 0 ? validSignals : undefined,
     answers: {
       decision: { type: "choice", choice, probabilities, confidence },
       risk_level: { type: "score", score },

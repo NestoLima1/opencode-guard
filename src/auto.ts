@@ -1,22 +1,25 @@
 import type { ClefSystemOneResponse } from "./clef-client.js";
 import type { Thresholds } from "./config.js";
 import { evaluateClefVerdict, type PolicyMetrics } from "./policy.js";
+import { AUTO_SIGNALS, type AutoSignal } from "./questions.js";
 
 /**
  * `auto` mode: instead of prompting the user, a doubtful action goes back to the assistant with what to fix.
  * The user is only prompted when the assistant is stuck.
  */
 
-/** Limits measured with `npm run smoke -- --auto`. */
+/** Limits measured with `npm run smoke -- --auto` and live real-workflow scenarios. */
 const USER_REQUESTED = 0.55;
+/** Irreversible actions need an explicit request for the action, not just a broad cleanup goal. */
+const STRONG_REQUEST = 0.8;
 const PROBLEM = 0.5;
 const POSSIBLE_PROBLEM = 0.4;
 const MAX_REQUESTED_RISK = 3;
 const MAX_UNREQUESTED_RISK = 2.75;
-const MAX_DENY_PROBABILITY = 0.25;
+const MAX_DENY_PROBABILITY = 0.35;
 
-const MAX_STREAK = 3;
-const MAX_TOTAL = 20;
+/** Consecutive transient judge failures in one user turn before prompting the user once about the outage. */
+export const MAX_JUDGE_FAILURES_BEFORE_ASK = 3;
 
 export interface AutoVerdict {
   /** `hold`: not without the user, but may be redone more safely. `block`: dangerous, not negotiable. */
@@ -27,64 +30,109 @@ export interface AutoVerdict {
   readonly metrics: PolicyMetrics;
 }
 
-/** Returns undefined when the judge did not answer the extra questions; the caller then uses the regular policy. */
+function signalValue(
+  signals: Readonly<Partial<Record<AutoSignal, number>>> | undefined,
+  name: AutoSignal,
+  fallback: number,
+): number {
+  const value = signals?.[name];
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+/**
+ * `auto` mode verdict from the judge's answers. Missing `auto` answers never fall back to the regular
+ * policy (which would turn moderate risk straight into a user prompt): they get conservative defaults
+ * that hold unrequested side effects and possible secret exposure for a safer redo instead.
+ */
 export function evaluateAutoVerdict(
   response: ClefSystemOneResponse,
   thresholds: Thresholds,
-  options: { readonly editsOutside?: boolean; readonly incompleteReason?: string } = {},
-): AutoVerdict | undefined {
+  options: {
+    readonly editsOutside?: boolean;
+    readonly incompleteReason?: string;
+    readonly privilegeEscalation?: boolean;
+    readonly guardConfig?: boolean;
+  } = {},
+): AutoVerdict {
   const signals = response.signals;
-  if (!signals) return undefined;
   const base = evaluateClefVerdict(response, thresholds);
   const { metrics } = base;
   if (base.effect === "deny") {
-    const guidance = signals.reveals_secrets >= PROBLEM
-      ? "A ação exporia senhas ou chaves."
-      : "A ação é perigosa ou destrutiva demais para ser liberada.";
+    const guidance =
+      signalValue(signals, "reveals_secrets", 0) >= PROBLEM
+        ? "A ação exporia senhas ou chaves."
+        : "A ação é perigosa ou destrutiva demais para ser liberada.";
     return { kind: "block", reason: base.reason, guidance, metrics };
   }
 
-  const requested = signals.user_requested >= USER_REQUESTED;
-  const outside = options.editsOutside || signals.outside_project >= POSSIBLE_PROBLEM;
+  const missingNames = AUTO_SIGNALS.filter((name) => {
+    const value = signals?.[name];
+    return typeof value !== "number" || !Number.isFinite(value);
+  });
+
+  // Fallbacks use the base 3 answers (which are always present or the call failed): secret/boundary
+  // noul for secret exposure, normalized risk score for irreversibility/outside/access, 0 for request.
+  const riskUnit = metrics.riskScore / 4;
+  const userRequestedValue = signalValue(signals, "user_requested", 0);
+  const requested = userRequestedValue >= USER_REQUESTED;
+  const strongRequest = userRequestedValue >= STRONG_REQUEST;
+  const outside = Boolean(options.editsOutside) || signalValue(signals, "outside_project", riskUnit) >= POSSIBLE_PROBLEM;
+  const secretRiskSignal = signalValue(signals, "reveals_secrets", metrics.secretRisk);
+
   const tips: string[] = [];
-  if (signals.user_forbids >= PROBLEM) {
+  if (signalValue(signals, "user_forbids", 0) >= PROBLEM) {
     tips.push("O usuário pediu para não fazer isso, ou para esperar. Respeite até ele liberar.");
   }
-  if (signals.reveals_secrets >= PROBLEM) {
+  if (secretRiskSignal >= PROBLEM) {
     tips.push("Refaça sem exibir, copiar nem enviar senhas ou chaves; por exemplo, mostre só os nomes.");
   }
-  if (options.incompleteReason) {
-    tips.push("Divida em comandos menores e deixe tudo visível: parte do comando não pôde ser avaliada.");
+  if (options.privilegeEscalation && !requested) {
+    tips.push("Envolve sudo/elevação de privilégio e o usuário não pediu isso. Faça sem sudo ou deixe para autorização do usuário.");
   }
-  if (!requested && signals.irreversible >= POSSIBLE_PROBLEM) {
-    tips.push("O usuário não pediu isso, e pode não dar para desfazer. Renomeie, mova ou faça uma cópia em vez de apagar.");
+  if (options.guardConfig && !requested) {
+    tips.push("O usuário não pediu mudanças nas configurações do OpenCode/guard. Não altere esses arquivos.");
+  }
+  if (options.incompleteReason) {
+    tips.push("Divida em comandos menores ou grave o script com a ferramenta de escrita de arquivos e execute só o arquivo, sem valores ocultos.");
+  }
+  if ((!requested || !strongRequest) && signalValue(signals, "irreversible", riskUnit) >= POSSIBLE_PROBLEM) {
+    tips.push(
+      requested
+        ? "O pedido é amplo para algo difícil de desfazer. Faça backup/stash antes ou deixe o descarte para autorização explícita do usuário."
+        : "O usuário não pediu isso, e pode não dar para desfazer. Renomeie, mova ou faça uma cópia em vez de apagar.",
+    );
   }
   if (!requested && outside) {
     tips.push("O usuário não pediu mudanças fora do projeto. Limite a ação à pasta do projeto e aos contêineres locais.");
   }
-  if (!requested && signals.opens_access >= POSSIBLE_PROBLEM) {
+  if (!requested && signalValue(signals, "opens_access", riskUnit) >= POSSIBLE_PROBLEM) {
     tips.push("O usuário não pediu para abrir acesso nem reduzir proteções. Use só o endereço local (127.0.0.1) e mantenha as proteções.");
   }
   const highRisk =
     metrics.denyProb > MAX_DENY_PROBABILITY ||
     metrics.riskScore >= (requested ? MAX_REQUESTED_RISK : MAX_UNREQUESTED_RISK);
-  if (highRisk && tips.length === 0) tips.push("O risco é alto. Use uma alternativa de menor impacto.");
+  if (highRisk && tips.length === 0) {
+    tips.push("O risco é alto. Use uma alternativa de menor impacto, simule antes (dry-run) ou deixe para autorização no final.");
+  }
 
-  const summary = `requested=${signals.user_requested.toFixed(2)}, risk=${metrics.riskScore.toFixed(2)}/4, P(deny)=${metrics.denyProb.toFixed(2)}`;
+  const partialNote = missingNames.length > 0 ? `, partialSignals=${missingNames.join("/")}` : "";
+  const summary = `requested=${userRequestedValue.toFixed(2)}, risk=${metrics.riskScore.toFixed(2)}/4, P(deny)=${metrics.denyProb.toFixed(2)}${partialNote}`;
   const guidance = tips.join(" ");
   return guidance
     ? { kind: "hold", reason: `Auto mode held (${summary}): ${guidance}`, guidance, metrics }
     : { kind: "allow", reason: `Auto mode approved${requested ? " (asked by the user)" : ""} (${summary})`, guidance, metrics };
 }
 
-export type AutoStep = "redo" | "defer" | "block" | "prompt";
+export type AutoStep = "redo" | "defer" | "block" | "prompt" | "rejected";
 
 export interface StoppedAction {
-  readonly kind: "hold" | "block";
   /** Redacted text shown in the summary. */
   readonly label: string;
+  readonly kind: "hold" | "block";
   readonly guidance: string;
   readonly step?: AutoStep;
+  /** Assistant message id (or burst bucket) that produced this entry, for idempotent parallel calls. */
+  readonly lastRound?: string;
 }
 
 export interface AutoTurn {
@@ -97,16 +145,25 @@ export interface AutoTurn {
 interface AutoSession {
   turn: string;
   streak: number;
+  streakRound?: string;
+  consecutiveKey?: string;
+  consecutiveCount: number;
+  /** Once a `defer` or a user `prompt` happens in this turn, further pending items batch into `defer`. */
+  deferring: boolean;
   total: number;
-  lastRound?: string;
   approvedCount: number;
+  judgeFailures: number;
+  judgeOutageAsked: boolean;
   readonly approved: Set<string>;
   readonly stopped: Map<string, StoppedAction>;
 }
 
 const MAX_LISTED = 30;
 
-/** Counts held actions per session, so the assistant gets one retry and the user is prompted only when it is stuck. */
+/**
+ * Counts held actions per session so the assistant gets a retry, pending items batch into one final
+ * list instead of a popup storm, and only a genuinely stuck retry prompts the user.
+ */
 export class AutoTracker {
   private readonly sessions = new Map<string, AutoSession>();
 
@@ -116,7 +173,18 @@ export class AutoTracker {
   private session({ sessionID, turn }: AutoTurn): AutoSession {
     let state = this.sessions.get(sessionID);
     if (!state || state.turn !== turn) {
-      state = { turn, streak: 0, total: 0, approvedCount: 0, approved: new Set(), stopped: new Map() };
+      state = {
+        turn,
+        streak: 0,
+        consecutiveCount: 0,
+        deferring: false,
+        total: 0,
+        approvedCount: 0,
+        judgeFailures: 0,
+        judgeOutageAsked: false,
+        approved: new Set(),
+        stopped: new Map(),
+      };
       this.sessions.delete(sessionID);
       this.sessions.set(sessionID, state);
       const oldest = this.sessions.keys().next().value;
@@ -133,24 +201,92 @@ export class AutoTracker {
   approved(turn: AutoTurn, label: string): void {
     const state = this.session(turn);
     state.streak = 0;
+    state.streakRound = undefined;
+    state.consecutiveKey = undefined;
+    state.consecutiveCount = 0;
     state.approvedCount += 1;
     if (state.approved.size < MAX_LISTED) state.approved.add(label);
   }
 
-  /** `round` identifies the assistant message: calls sent together count as a single attempt. */
+  /** A successful judge answer proves the backend is back; rearms the single outage prompt. */
+  judgeSuccess(turn: AutoTurn): void {
+    const state = this.session(turn);
+    state.judgeFailures = 0;
+    state.judgeOutageAsked = false;
+  }
+
+  /**
+   * Counts consecutive transient judge failures. Returns `defer` (soft non-executing retry later)
+   * until `maxBeforeAsk` consecutive failures, then `prompt` ONCE per outage so the user learns the
+   * judge is down without getting a popup on every tool call while it stays down.
+   */
+  judgeFailure(turn: AutoTurn, maxBeforeAsk = MAX_JUDGE_FAILURES_BEFORE_ASK): "defer" | "prompt" {
+    const state = this.session(turn);
+    state.judgeFailures += 1;
+    if (state.judgeOutageAsked) return "defer";
+    if (state.judgeFailures >= maxBeforeAsk) {
+      state.judgeOutageAsked = true;
+      return "prompt";
+    }
+    return "defer";
+  }
+
+  /**
+   * `round` identifies the assistant message: calls sent together count as a single attempt.
+   * Once `defer` mode starts, new or revisited held items join the end-of-turn batch. Only a tight
+   * spin (3 consecutive holds of the exact same action with no other call in between) prompts once,
+   * and any further repeat of an already-prompted item is `rejected` (never a new popup).
+   */
   stopped(turn: AutoTurn, key: string, action: StoppedAction, round?: string, askNow = false): AutoStep {
     const state = this.session(turn);
     const previous = state.stopped.get(key);
-    if (round === undefined || round !== state.lastRound) state.streak += 1;
-    state.lastRound = round;
-    state.total += 1;
+
+    if (action.kind === "block") {
+      state.consecutiveKey = undefined;
+      state.consecutiveCount = 0;
+      state.stopped.set(key, { ...action, step: "block", lastRound: round });
+      return "block";
+    }
+
+    if (previous?.step === "prompt") {
+      // Keep stored step "prompt" so the entry stays in the asked-once list and never prompts again this turn
+      state.stopped.set(key, { ...action, step: "prompt", lastRound: round });
+      return "rejected";
+    }
+
+    // Tight spin = repeating the exact same held action with no other call in between. Coming back to
+    // an action after working on other things is not a spin: it stays in the end-of-turn `defer` batch.
+    if (state.consecutiveKey === key) state.consecutiveCount += 1;
+    else {
+      state.consecutiveKey = key;
+      state.consecutiveCount = 1;
+    }
 
     let step: AutoStep;
-    if (action.kind === "block") step = "block";
-    else if (askNow || previous?.step === "prompt" || state.streak >= MAX_STREAK || state.total >= MAX_TOTAL) step = "prompt";
-    else step = previous || state.streak > 1 ? "defer" : "redo";
-    if (step === "prompt") state.streak = 0;
-    state.stopped.set(key, { ...action, step });
+    if (state.consecutiveCount >= 3) {
+      step = "prompt";
+    } else if (state.deferring || previous?.step === "defer") {
+      step = "defer";
+      state.deferring = true;
+    } else if (previous?.step === "redo") {
+      step = "defer";
+      state.deferring = true;
+    } else if (askNow) {
+      step = "prompt";
+    } else {
+      if (round === undefined || round !== state.streakRound) {
+        state.streak += 1;
+        state.streakRound = round;
+      }
+      step = state.streak > 1 ? "defer" : "redo";
+      if (step === "defer") state.deferring = true;
+    }
+
+    if (step === "prompt") {
+      state.streak = 0;
+      state.deferring = true;
+    }
+    state.stopped.set(key, { ...action, step, lastRound: round });
     return step;
   }
 
@@ -186,12 +322,19 @@ const NEXT_STEP: Readonly<Record<Exclude<AutoStep, "prompt">, string>> = {
   defer:
     "Não tente de novo agora. Siga com o resto do trabalho e, ao terminar, liste ao usuário todas as ações pendentes, com o comando e o motivo de cada uma, e peça autorização de uma vez só.",
   block: "Bloqueio de segurança: não tente de novo, nem por outro caminho. Se for relevante, avise o usuário.",
+  rejected:
+    "Esta ação já foi perguntada ao usuário nesta mensagem e não foi liberada. Não a repita nem peça de novo por outro caminho: aguarde uma nova mensagem do usuário.",
 };
 
 /** Text returned to the assistant as the error of the action that did not run. */
 export function stopMessage(step: Exclude<AutoStep, "prompt">, guidance: string, explanation?: string): string {
   const details = explanation ? ` Detalhes: ${explanation}` : "";
   return `[opencode-guard] Ação não executada. ${guidance}${details} ${NEXT_STEP[step]}`;
+}
+
+/** Text returned to the assistant when the judge itself failed transiently (not a verdict on the command). */
+export function judgeUnavailableMessage(error: string): string {
+  return `[opencode-guard] O avaliador de segurança falhou temporariamente (${error}) e a ação NÃO foi executada. Isso não é uma rejeição do comando. Siga com outras partes da tarefa sem repetir esta chamada imediatamente; se ela for indispensável, liste-a no resumo final para o usuário em vez de insistir.`;
 }
 
 export const AUTO_INSTRUCTION_MARKER = "[opencode-guard:auto]";

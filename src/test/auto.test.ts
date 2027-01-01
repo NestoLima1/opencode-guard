@@ -56,8 +56,44 @@ describe("evaluateAutoVerdict", () => {
     assert.equal(verdict?.kind, "hold");
   });
 
-  it("returns nothing without the extra answers", () => {
-    assert.equal(evaluateAutoVerdict({ ...answer({}), signals: undefined }, MODE_PRESETS.auto), undefined);
+  it("never falls out of the auto policy when extra answers are missing", () => {
+    const noneMedium = evaluateAutoVerdict({ ...answer({}), signals: undefined }, MODE_PRESETS.auto);
+    assert.equal(noneMedium.kind, "hold");
+    assert.match(noneMedium.reason, /partialSignals=/);
+
+    const noneLowRisk = evaluateAutoVerdict({ ...answer({}, { risk: 1, deny: 0.01 }), signals: undefined }, MODE_PRESETS.auto);
+    assert.equal(noneLowRisk.kind, "allow");
+
+    // Partial answers keep the ones the model gave, using base secret/risk signals for the rest
+    const partial = { ...answer({}, { risk: 1 }), signals: { user_requested: 0.95 } };
+    assert.equal(evaluateAutoVerdict(partial, MODE_PRESETS.auto).kind, "allow");
+
+    const missingSecretFlagRiskySecret = {
+      ...answer({}, { risk: 1 }),
+      answers: { ...answer({}).answers, boundary_or_secret_risk: { type: "noul" as const, noul: 0.9 } },
+      signals: { user_requested: 0.95 },
+    };
+    assert.equal(evaluateAutoVerdict(missingSecretFlagRiskySecret, MODE_PRESETS.auto).kind, "hold");
+  });
+
+  it("holds unrequested privilege escalation and guard config touches softly, and broad irreversible discards", () => {
+    assert.equal(evaluateAutoVerdict(answer({ user_requested: 0.95 }), MODE_PRESETS.auto, { privilegeEscalation: true })?.kind, "allow");
+    assert.match(
+      evaluateAutoVerdict(answer({}), MODE_PRESETS.auto, { privilegeEscalation: true })?.guidance ?? "",
+      /sudo/,
+    );
+    assert.match(
+      evaluateAutoVerdict(answer({}), MODE_PRESETS.auto, { guardConfig: true })?.guidance ?? "",
+      /OpenCode\/guard/,
+    );
+    assert.equal(
+      evaluateAutoVerdict(answer({ user_requested: 0.72, irreversible: 0.75 }), MODE_PRESETS.auto)?.kind,
+      "hold",
+    );
+    assert.equal(
+      evaluateAutoVerdict(answer({ user_requested: 0.97, irreversible: 0.75 }), MODE_PRESETS.auto)?.kind,
+      "allow",
+    );
   });
 });
 
@@ -72,14 +108,46 @@ describe("AutoTracker", () => {
     assert.equal(tracker.stopped(turn, "b", held), "redo");
   });
 
-  it("prompts after 20 held actions even with approvals in between", () => {
+  it("never prompts just because many different actions were held (batches them instead)", () => {
     const tracker = new AutoTracker();
-    const steps = Array.from({ length: 20 }, (_, i) => {
-      tracker.approved(turn, "ok");
-      return tracker.stopped(turn, String(i), held);
+    const steps = Array.from({ length: 25 }, (_, i) => {
+      if (i % 3 === 0) tracker.approved(turn, "ok");
+      return tracker.stopped(turn, String(i), held, `m${i}`);
     });
-    assert.deepEqual(new Set(steps.slice(0, 19)), new Set(["redo"]));
-    assert.equal(steps[19], "prompt");
+    assert.ok(steps.every((step) => step === "redo" || step === "defer"), JSON.stringify(steps));
+  });
+
+  it("prompts once for a stubborn deferred retry, then rejects repeats without new popups, and resets on new user turn", () => {
+    const tracker = new AutoTracker();
+    assert.equal(tracker.stopped(turn, "a", held, "m1"), "redo");
+    assert.equal(tracker.stopped(turn, "a", held, "m2"), "defer");
+    assert.equal(tracker.stopped(turn, "a", held, "m3"), "prompt");
+    assert.equal(tracker.stopped(turn, "a", held, "m4"), "rejected");
+    assert.equal(tracker.stopped(turn, "a", held), "rejected");
+    // Other pending items after a prompt still batch into defer instead of opening more popups
+    assert.equal(tracker.stopped(turn, "b", held, "m5"), "defer");
+    // A new user message starts fresh
+    assert.equal(tracker.stopped({ ...turn, turn: "2" }, "a", held, "m6"), "redo");
+  });
+
+  it("revisiting a deferred item after other work stays in defer instead of prompting", () => {
+    const tracker = new AutoTracker();
+    assert.equal(tracker.stopped(turn, "a", held, "m1"), "redo");
+    assert.equal(tracker.stopped(turn, "b", held, "m2"), "defer");
+    assert.equal(tracker.stopped(turn, "b", held, "m3"), "defer");
+    assert.equal(tracker.stopped(turn, "c", held, "m4"), "defer");
+    assert.equal(tracker.stopped(turn, "b", held, "m5"), "defer");
+  });
+
+  it("prompts at most once per judge outage and rearms after a success", () => {
+    const tracker = new AutoTracker();
+    assert.equal(tracker.judgeFailure(turn), "defer");
+    assert.equal(tracker.judgeFailure(turn), "defer");
+    assert.equal(tracker.judgeFailure(turn), "prompt");
+    assert.equal(tracker.judgeFailure(turn), "defer");
+    assert.equal(tracker.judgeFailure(turn), "defer");
+    tracker.judgeSuccess(turn);
+    assert.equal(tracker.judgeFailure(turn), "defer");
   });
 
   it("never turns a security block into a prompt", () => {
@@ -147,10 +215,11 @@ describe("auto mode judge input", () => {
     assert.doesNotMatch(state, /old intent/);
   });
 
-  it("reads the extra answers of a chat judge, and drops them when one is missing", () => {
+  it("keeps partial extra answers of a chat judge and only drops empty ones", () => {
     const base = { reason: "r", decision: "ask", confidence: 0.8, risk_level: 2, secret_risk: 0.1 };
     const signals = { user_requested: 1, user_forbids: 0, reveals_secrets: 0, irreversible: 0, outside_project: 0.9, opens_access: 0 };
     assert.deepEqual(parseChatVerdict(JSON.stringify({ ...base, ...signals }), "m")?.signals, signals);
-    assert.equal(parseChatVerdict(JSON.stringify({ ...base, user_requested: 1 }), "m")?.signals, undefined);
+    assert.deepEqual(parseChatVerdict(JSON.stringify({ ...base, user_requested: 1 }), "m")?.signals, { user_requested: 1 });
+    assert.equal(parseChatVerdict(JSON.stringify(base), "m")?.signals, undefined);
   });
 });

@@ -69,7 +69,7 @@ Procedimento:
    # ou, para o OpenRouter:
    OPENROUTER_API_KEY=sua_chave_aqui
    ```
-   > Use um ID compatível com a API de decisão do provedor. No OpenRouter, a opção 4 de `./setup.sh modelo` consulta o catálogo público sem enviar a chave. O plugin precisa das respostas `choice` com probabilidades e confiança, `score` e `noul`. Se faltar algum desses sinais, a ação continua em `ask`. No Ollama, o alias `clef:cloud` exige um daemon local.
+   > Use um ID compatível com a API de decisão do provedor. No OpenRouter, a opção 4 de `./setup.sh modelo` consulta o catálogo público sem enviar a chave. O plugin precisa das respostas `choice` com probabilidades e confiança, `score` e `noul`. Se faltar algum dos 3 sinais base (`choice` com probabilidades, `score`, `noul`), a resposta é recusada e cai no fail-safe (`ask`, ou segurança suave no `auto`). Se faltar só alguma das 6 perguntas extras do modo `auto`, o plugin busca só as que faltaram e mantém a política do `auto` (não volta a perguntar por `risk > 1.9`). No Ollama, o alias `clef:cloud` exige um daemon local.
 
 ### 4. Registrar o plugin no OpenCode (`~/.config/opencode/opencode.jsonc`)
 
@@ -115,7 +115,7 @@ npm run smoke
 Informe ao usuário que ele já pode controlar o plugin ao vivo dentro de qualquer sessão do OpenCode com os comandos:
 
 - `/guard status` — verifica se o plugin está `ON`, o modo ativo, se a API key foi detectada e as estatísticas da sessão
-- `/guard strict` | `/guard balanced` | `/guard permissive` | `/guard auto` — alterna o rigor ao vivo (também aceita `/guard balance` ou `/guard mode <modo>`)
+- `/guard strict` | `/guard balanced` | `/guard permissive` | `/guard auto` — alterna o rigor ao vivo e salva no `.env` do plugin (continua valendo após reiniciar; também aceita `/guard balance` ou `/guard mode <modo>`)
 - `/guard explain on` / `/guard explain off` — ativa/desativa a instrução para o modelo explicar o que cada comando faz e por quê
 - `/guard provider <ollama|openrouter> [modelo]` — troca o provedor de avaliação ao vivo
 - `/guard on` / `/guard off` — liga ou pausa o Auto Mode sem reiniciar o OpenCode
@@ -124,14 +124,16 @@ Informe ao usuário que ele já pode controlar o plugin ao vivo dentro de qualqu
 O `setup.sh` também permite gerenciar a instalação pelo terminal.
 
 - `./setup.sh modelo` — escolhe e salva o modelo de decisão do plugin. Enter mantém a escolha atual.
+- `./setup.sh modo <strict|balanced|permissive|auto>` — salva o modo no `.env` (`./setup.sh modo padrao` remove a escolha salva)
 - `./setup.sh chave` — troca a chave de API (pergunta se é do Ollama ou do OpenRouter, sem mostrar a chave na tela)
 - `./setup.sh desinstalar` — tira o plugin do OpenCode e apaga os arquivos gerados pela instalação
 
 ---
 
-## Trocar o modelo, trocar a chave ou desinstalar (pedido do usuário)
+## Trocar o modelo, o modo, a chave ou desinstalar (pedido do usuário)
 
 - **Trocar o modelo** — use `./setup.sh modelo <provedor> <ID>`, por exemplo `./setup.sh modelo openrouter liquid/d1.3` ou `./setup.sh modelo ollama clef:27b`. O script salva a escolha nas opções do plugin e tenta recarregar o OpenCode. Na primeira instalação, use `./setup.sh instalar <provedor> <ID>`. Se faltar a chave, peça ao usuário para executar o comando no próprio terminal.
+- **Trocar o modo de forma persistente:** rode `./setup.sh modo auto` (ou `strict`, `balanced`, `permissive`, `padrao`). Ele grava `OPENCODE_GUARD_MODE` no `.env` do plugin e recarrega o OpenCode. `/guard auto` dentro do OpenCode faz o mesmo.
 - **Trocar a chave:** peça para o **usuário** rodar `./setup.sh chave` no terminal dele (a chave é digitada sem aparecer na tela). Não peça para ele colar a chave no chat. Se o usuário fizer questão de que você rode, use `OLLAMA_API_KEY=nova_chave ./setup.sh chave` ou `OPENROUTER_API_KEY=nova_chave ./setup.sh chave openrouter`, sem imprimir nem registrar a chave.
 - **Desinstalar:** rode `./setup.sh desinstalar`. Sem terminal interativo, ele tira o plugin do OpenCode e apaga `node_modules`/`dist`, mas **mantém** o `.env` com as chaves e o histórico de decisões. Pergunte ao usuário antes de apagar esses arquivos.
 
@@ -140,5 +142,5 @@ O `setup.sh` também permite gerenciar a instalação pelo terminal.
 ## Troubleshooting Rápido
 
 - **Comando `/guard` não aparece no OpenCode:** confirme que `dist/index.js` existe (`npm run build`), que `"package"` em `~/.config/opencode/opencode.jsonc` aponta para o caminho absoluto da raiz do repo, e rode `opencode reload`.
-- **Tudo continua pedindo aprovação manual (`ask`):** rode `/guard status` no OpenCode. Se mostrar `MISSING` na API key ou `errors > 0`, o plugin entrou em modo *fail-safe* (`ask`) — verifique a chave no `.env` e a conectividade com o endpoint do provedor (`https://ollama.com/v1/systemone` ou `https://openrouter.ai/api/v1/decisions`). No OpenRouter, erros HTTP `402` indicam falta de créditos e `400`/`404` costumam indicar que o `model` não é um modelo de decisão (liste com `GET https://openrouter.ai/api/v1/models?output_modalities=decisions`).
+- **Tudo continua pedindo aprovação manual (`ask`):** rode `/guard status` no OpenCode e confira se `mode=` é o que você espera (sem persistência antiga, o padrão era `balanced`; agora `/guard auto` e `./setup.sh modo auto` persistem em `OPENCODE_GUARD_MODE` no `.env`). Se mostrar `MISSING` na API key, erro `401`/`402` (chave/créditos) ou `errors` crescendo com `ask`, verifique a chave no `.env` e a conectividade com o endpoint do provedor (`https://ollama.com/v1/systemone` ou `https://openrouter.ai/api/v1/decisions`). No modo `auto`, timeouts e HTTP `429`/`5xx` NÃO geram `ask` direto: seguram a ação e avisam uma vez a cada queda; quem insiste em perguntar no `auto` costuma estar em outro modo (confira `/guard status`). Para ver os motivos exatos (`source`, `step` `redo`/`defer`/`prompt`/`block` e `signals`), inspecione `~/.config/opencode/opencode-guard.audit.jsonl`. No OpenRouter, erros HTTP `402` indicam falta de créditos e `400`/`404` costumam indicar que o `model` não é um modelo de decisão (liste com `GET https://openrouter.ai/api/v1/models?output_modalities=decisions`).
 - **Quer ajustar o rigor ou padrões específicos:** o usuário pode configurar `mode`, `thresholds`, `extraAskPatterns`, `extraDenyPatterns`, `actions` e `ignoreActions` em `"options"` no `opencode.jsonc` (veja todas as opções no `README.md`).

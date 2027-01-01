@@ -69,17 +69,23 @@ Além dos modelos de decisão, o plugin aceita modelos comuns de texto, como `an
 
 ### Como o modo `auto` funciona
 
-1. **Seguro ou pedido por você**: passa direto. O juiz lê as suas 6 últimas mensagens, e só elas valem como autorização. O que o assistente afirma, ou o que ele escreve para um subagente, não conta.
-2. **Duvidoso**: a ação não roda e o assistente recebe o que mudar (ex.: "renomeie em vez de apagar", "mostre só os nomes"). Ele tenta uma vez um caminho mais seguro.
-3. **Ainda duvidoso**: ele deixa para o final e lista tudo o que ficou pendente numa mensagem só. Se você responder "pode", o juiz considera a lista autorizada. Nessa etapa um segundo modelo (`explainerModel`) escreve o motivo em detalhes; ele só explica, nunca libera. Ele vem ligado no OpenRouter e desligado no Ollama.
-4. **Perigoso** (vazar senhas, destruir o sistema): bloqueado, mesmo que tenha sido pedido.
-5. **Assistente travado** (3 tentativas seguidas ou 20 no total desde a sua última mensagem): aparece a pergunta normal do OpenCode.
+1. **Seguro ou pedido por você**: passa direto. O juiz lê as suas 6 últimas mensagens e o texto do assistente logo antes da última; só a mensagem do usuário vale como autorização. O que o assistente afirma, ou o que ele escreve para um subagente, não conta, e um pedido pontual de uma tarefa anterior não autoriza repetir a mudança numa tarefa nova. Descartes irreversíveis (`git checkout -- .` etc.) exigem pedido explícito e direto (`user_requested >= 0.8`), não um "limpa aí" amplo.
+2. **Duvidoso**: a ação não roda (`deny` com orientação) e o assistente recebe o que mudar (ex.: "renomeie em vez de apagar", "mostre só os nomes", "use 127.0.0.1"). Ele tenta uma vez um caminho mais seguro (`redo`).
+3. **Ainda duvidoso ou várias pendências**: depois da primeira segurança seguida de outra (`defer`), tudo o que continuar duvidoso entra na lista de pendências do fim do turno — **não vira popup por comando**, mesmo que o assistente revisite itens segurados enquanto trabalha no resto. Ao terminar, ele lista tudo numa mensagem só. Se você responder "pode", o juiz considera a lista autorizada. Nessa etapa um segundo modelo (`explainerModel`) escreve o motivo em detalhes; ele só explica, nunca libera. Ele vem ligado no OpenRouter e desligado no Ollama.
+4. **Perigoso** (vazar senhas, destruir o sistema): bloqueado (`block`), mesmo que tenha sido pedido, e nunca vira `ask`.
+5. **Assistente preso num loop curto**: só vira a pergunta normal do OpenCode (`ask`) quando o **mesmo comando exato** é segurado **3 vezes seguidas sem nenhuma outra chamada no meio**. Depois dessa única pergunta, repetir o mesmo comando no mesmo turno é negado sem novo popup (`rejected`) — só uma nova mensagem sua libera nova avaliação.
 
-Continuam sempre perguntando: `sudo`, mudanças em `~/.config/opencode` e os seus `extraAskPatterns`. Se o juiz falhar, aparece a pergunta do OpenCode. Se ele não responder às perguntas extras, valem as regras normais.
+**O que ainda pergunta na hora (`ask`) no modo `auto`:**
+- Os seus `extraAskPatterns` (regras suas têm prioridade).
+- Chave ausente ou erro de autenticação/configuração do juiz (HTTP `400`/`401`/`402`/`403`/`404` ou `MISSING_API_KEY`): só você resolve a chave/crédito, então aparece a pergunta normal do OpenCode.
+- **Falha temporária do juiz** (timeout, rede, resposta inválida, HTTP `429`/`5xx`): **não vira `ask` imediato**. A ação é segurada sem executar (mensagem explicando instabilidade do avaliador, sem contar como falha sua nem do assistente), e só aparece **1 pergunta por queda** depois de **3 falhas seguidas** para você saber que o juiz caiu. Enquanto continuar fora, as demais voltam para o assistente sem spam de popup.
+- **`sudo` / `su` / `doas` e `~/.config/opencode` não são mais `ask` cego**: vão para o juiz com sinalização própria. Pedido por você, passam se não forem perigosos; **não pedidos por você** (ou apenas citados em `grep`/`echo` sem execução), são segurados (`redo`/`defer`) em vez de perguntar de imediato ou liberar silenciosamente. `extraDenyPatterns` e o piso de `deny` (`rm -rf /`, `curl | sh` etc.) continuam inegociáveis.
+- **Sinais extras ausentes**: se o modelo não responder uma das 6 perguntas extras, o plugin faz **uma consulta complementar curta pedindo só as que faltaram** e junta com o que veio. Se ainda faltar, **o modo `auto` nunca cai de volta nas regras `balanced`/`permissive`**: usa os sinais presentes e proxies conservadores das 3 respostas base (nota de segredo e risco normalizado) para segurar ou liberar — sem virar `ask` direto.
+- **Persistência do modo**: `/guard auto` (e `/guard mode <modo>` ou `/guard strict|balanced|permissive`) grava `OPENCODE_GUARD_MODE` no `.env` do plugin (`chmod 600`, preservando chaves), então **sobrevive a reiniciar o OpenCode**. Também dá para usar `./setup.sh modo auto` (ou `modo padrao` para voltar ao `options.mode`/padrão). Precedência do modo: variável real de ambiente `OPENCODE_GUARD_MODE` > `.env` > `options.mode` > `balanced`.
 
 Regras amplas como `cat *` ou `webfetch *` também liberariam a leitura de chaves. No modo `auto`, leituras de arquivos conhecidos de segredo (`.env`, `~/.ssh`, `*.pem`, etc.) e links que parecem levar dados passam pelo juiz mesmo assim. É uma checagem por nome de arquivo e formato do link: não pega todos os casos.
 
-O modo depende de `includeUserIntent: true`. Sem as suas mensagens o juiz não sabe o que foi pedido, e as ações duvidosas viram perguntas.
+Mesmo se as mensagens do usuário não puderem ser lidas na hora, ações seguradas continuam **não executadas** (`deny` devolvido ao assistente com a escada `redo`/`defer`), sem estourar prompt imediato.
 
 ## Instalação e configuração
 
@@ -203,7 +209,7 @@ opencode reload
 | Opção | Padrão | Descrição |
 | --- | --- | --- |
 | `enabled` | `true` | Ativa/desativa o plugin (`OPENCODE_GUARD_ENABLED`) |
-| `mode` | `"balanced"` | Preset de rigor: `"strict"`, `"balanced"`, `"permissive"` ou `"auto"` (`OPENCODE_GUARD_MODE`) |
+| `mode` | `"balanced"` | Preset de rigor: `"strict"`, `"balanced"`, `"permissive"` ou `"auto"` (`OPENCODE_GUARD_MODE` no ambiente ou no `.env` — gravado também por `/guard mode` e `./setup.sh modo`) |
 | `provider` | `"ollama"` | Backend de avaliação: `"ollama"` (System One) ou `"openrouter"` (`OPENCODE_GUARD_PROVIDER`) |
 | `model` | *(do provedor)* | ID do modelo de decisão (`OPENCODE_GUARD_MODEL`). O Ollama usa `clef:27b` por padrão e o OpenRouter usa `cloudflare/clef`. O alias `clef:cloud` exige o daemon local do Ollama. |
 | `judgeType` | `"auto"` | Tipo de juiz: `"auto"`, `"decision"` (só API de decisões) ou `"chat"` (modelo que escreve) (`OPENCODE_GUARD_JUDGE_TYPE`) |
@@ -213,7 +219,7 @@ opencode reload
 | `openrouterAppName` | — | Opcional: enviado como `X-OpenRouter-Title` (atribuição no OpenRouter) |
 | `openrouterProvider` | — | Opcional: objeto de roteamento do OpenRouter enviado como `provider` (ex.: `{ "zdr": true }` ou `{ "data_collection": "deny" }`) |
 | `envFile` | `./.env` (automático) | Caminho opcional de arquivo `.env` |
-| `timeoutMs` | `8000` | Timeout por avaliação em ms; se estourar, cai em `ask` (`OPENCODE_GUARD_TIMEOUT_MS`) |
+| `timeoutMs` | `8000` | Timeout por avaliação em ms (`OPENCODE_GUARD_TIMEOUT_MS`). No `auto`, timeout/transitório segura a ação sem perguntar (1 aviso por queda após 3 falhas seguidas); nos demais modos ou erros de chave cai em `ask` |
 | `actions` | `["*"]` | Ações avaliadas (ex: `["shell", "edit"]` ou `["*"]`) |
 | `ignoreActions` | `[]` | Ações sempre mantidas em `ask` |
 | `includeUserIntent` | `true` | Inclui o último prompt do usuário (truncado e redigido) no contexto enviado ao modelo de decisão. No modo `auto`, inclui as 6 últimas mensagens e o texto do assistente antes da última |
@@ -232,7 +238,7 @@ Dentro de qualquer sessão do OpenCode:
 
 - `/guard status` — exibe estado atual, modo, modelo, `explain` e contadores da sessão
 - `/guard on` / `/guard off` — liga ou pausa o auto-guard sem reiniciar
-- `/guard strict` | `/guard balanced` *(ou `/guard balance`)* | `/guard permissive` | `/guard auto` — troca o modo ao vivo (também aceita `/guard mode <modo>`)
+- `/guard strict` | `/guard balanced` *(ou `/guard balance`)* | `/guard permissive` | `/guard auto` — troca o modo ao vivo **e salva no `.env`** para continuar assim depois de reiniciar (também aceita `/guard mode <modo>`)
 - `/guard explain on` / `/guard explain off` — ativa ou desativa a instrução de explicação de comandos
 - `/guard provider <ollama|openrouter> [modelo]` — troca o provedor ao vivo (ex.: `/guard provider openrouter cloudflare/clef-flash`); restaura modelo/endpoint/chave de cada provedor ao alternar
 - `/guard model <id>` — troca o modelo de decisão do provedor ativo na sessão atual
@@ -256,7 +262,8 @@ Dentro de qualquer sessão do OpenCode:
 | `src/policy.ts` | Motor puro de decisão em 3 níveis (`allow` / `ask` / `deny`) |
 | `src/audit.ts` | Redação de segredos (`redactSecrets`), log JSONL e estatísticas de sessão |
 | `src/cache.ts` | Cache TTL em memória apenas para decisões `allow` na mesma sessão/workspace |
-| `src/smoke.ts` | Suíte de calibração ao vivo (Ollama Cloud ou OpenRouter Decisions) com cenários reais de `allow`, `ask` e `deny` |
+| `src/smoke.ts` | Suíte de calibração ao vivo (Ollama Cloud ou OpenRouter Decisions) com cenários reais de `allow`, `ask` e `deny` e calibração do `auto` |
+| `src/live-smoke.ts` | Teste ponta a ponta com modelo real (sem mocks de juiz) passando pelo hook `permission.evaluate` completo: multi-turno, subagentes, `sudo`, config do guard, `env` com aspas, lote de pendências e piso de segurança |
 
 ## Desenvolvimento e testes
 
@@ -270,6 +277,8 @@ OPENCODE_GUARD_PROVIDER=openrouter OPENCODE_GUARD_MODEL=liquid/d1.3 npm run smok
 npm run smoke -- --metade  # só metade dos cenários, para gastar menos
 npm run smoke -- --auto    # cenários usados para calibrar o modo auto
 npm run smoke -- --auto --final  # cenários do modo auto que não foram usados nos ajustes
+npm run smoke:live             # 9 fluxos completos pelo hook real com modelo real (mede prompts ao usuário)
+LIVE_PROVIDER=openrouter LIVE_MODEL=cloudflare/clef npm run smoke:live  # idem via OpenRouter
 ```
 
 ## Segurança e privacidade
@@ -278,4 +287,4 @@ npm run smoke -- --auto --final  # cenários do modo auto que não foram usados 
 - **Redação de segredos**: tokens (`Bearer`, `sk-...`/`sk-or-...`, `ghp_...`, `AKIA...`, `*_API_KEY=...`, `*_TOKEN=...`, etc.) são redigidos antes de enviar ao provedor (Ollama Cloud ou OpenRouter) e antes de gravar no audit log.
 - **Scripts enviados ao provedor**: com `includeScriptContents` ativo, o conteúdo dos scripts executados sai da máquina. A redação cobre formatos conhecidos de segredo, mas não garante encontrar todos. Desative a opção se os seus scripts tiverem senhas em formatos incomuns.
 - **Auditoria do contexto**: cada linha do log traz `mode` e `context` (se havia explicação e comando completo, quantos scripts foram lidos e se algo ficou oculto).
-- **Fail-safe**: qualquer falha de rede, timeout ou resposta inesperada sempre cai em `ask`.
+- **Fail-safe**: ação nenhuma é executada sem aprovação. Nos modos `strict`/`balanced`/`permissive`, falha de rede, timeout ou resposta inesperada cai em `ask` (a IA recebe o comando e você decide). No modo `auto`, falha temporária do juiz segura sem executar (`deny` devolvido à IA para não travar nem abrir popups em sequência) e só pergunta 1 vez por queda após 3 falhas seguidas; erro de chave/configuração continua caindo em `ask` na hora para você corrigir.
