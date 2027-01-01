@@ -153,6 +153,8 @@ describe("policy engine", () => {
       ['grep "API_KEY=" f; X_TOKEN=abc123', 'grep "API_KEY=" f; X_TOKEN=[REDACTED]', false],
       ['"API_KEY="hunter2"', '"API_KEY="[REDACTED]"', false],
       ["X_TOKEN=' rm -rf fotos'; $X_TOKEN", "X_TOKEN='[REDACTED]'; $X_TOKEN", true],
+      ['API_KEY="minha chave de dev local" npm run dev', 'API_KEY="[REDACTED]" npm run dev', false],
+      ['git commit -m "PASSWD=foo bar baz"', 'git commit -m "PASSWD=[REDACTED] bar baz"', false],
     ];
     for (const [input, text, hidCode] of cases) {
       assert.deepEqual(redactSecretsDetailed(input), { text, hidCode }, input);

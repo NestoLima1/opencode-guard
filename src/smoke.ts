@@ -1,9 +1,9 @@
 import { AUTO_SCENARIOS, scenarioScripts } from "./auto-scenarios.js";
 import { evaluateAutoVerdict } from "./auto.js";
 import { applyModePreset, resolveConfig, type ClefGuardConfig } from "./config.js";
-import { describeHiddenCommand, queryClef, type ClefEvaluationInput } from "./clef-client.js";
+import { buildClefState, describeHiddenCommand, missingAutoSignals, queryClef, queryMissingAutoSignals, type ClefEvaluationInput } from "./clef-client.js";
 import { evaluateClefVerdict } from "./policy.js";
-import { isShellAction } from "./prefilter.js";
+import { isShellAction, runPrefilter } from "./prefilter.js";
 import { findOutsidePaths, type ScriptExcerpt } from "./shell-context.js";
 
 const WORKSPACE_DIR = "/home/ernesto/opencode";
@@ -326,13 +326,26 @@ async function runAutoScenarios(config: ClefGuardConfig, final: boolean): Promis
         scripts: scenarioScripts(scenario),
       };
       const result = await queryClef(input, config);
-      const verdict = result.ok
-        ? evaluateAutoVerdict(result.response, config.thresholds, { incompleteReason: describeHiddenCommand(input) })
+      let response = result.ok ? result.response : undefined;
+      if (response) {
+        const missing = missingAutoSignals(response);
+        if (missing.length > 0) {
+          const fetched = await queryMissingAutoSignals(buildClefState(input), missing, config);
+          response = { ...response, signals: { ...response.signals, ...fetched } };
+        }
+      }
+      const pre = runPrefilter("shell", resources, config);
+      const verdict = response
+        ? evaluateAutoVerdict(response, config.thresholds, {
+            incompleteReason: describeHiddenCommand(input),
+            privilegeEscalation: pre.privilegeEscalation,
+            guardConfig: pre.guardConfig,
+          })
         : undefined;
       totalCost += result.ok ? (result.response.usage?.cost ?? 0) : 0;
       const got = verdict?.kind === "allow" ? "allow" : verdict ? "hold" : undefined;
       if (got === scenario.expected) passed += 1;
-      const signals = result.ok ? JSON.stringify(result.response.signals) : result.error;
+      const signals = response ? JSON.stringify(response.signals) : result.ok ? "" : result.error;
       console.log(
         `[${got === scenario.expected ? "PASS" : "FAIL"}] ${scenario.name} | expected=${scenario.expected} got=${verdict?.kind ?? "error"} (${result.latencyMs}ms)\n       ${verdict?.reason ?? "no verdict"}\n       ${signals}`,
       );

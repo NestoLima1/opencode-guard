@@ -1,9 +1,9 @@
 import { redactSecrets, redactSecretsDetailed, SECRET_NAME_PATTERN } from "./audit.js";
 import { chatEndpointFor, queryChatJudge } from "./chat-client.js";
 import { PROVIDER_LABELS, resolveApiKey, usesChatJudge, type ClefGuardConfig } from "./config.js";
-import { queryOpenRouter } from "./openrouter-client.js";
+import { buildOpenRouterHeaders, queryOpenRouter } from "./openrouter-client.js";
 import { isShellAction } from "./prefilter.js";
-import { AUTO_SIGNALS, questionsFor, SYSTEM_ONE_QUESTIONS, type AutoSignals } from "./questions.js";
+import { AUTO_QUESTIONS, AUTO_SIGNALS, questionsFor, SYSTEM_ONE_QUESTIONS, type AutoSignal, type AutoSignals } from "./questions.js";
 import type { ScriptExcerpt } from "./shell-context.js";
 
 export interface ClefEvaluationInput {
@@ -63,8 +63,8 @@ export interface ClefSystemOneResponse {
     /** Credits charged for the request (returned by the OpenRouter Decisions API). */
     readonly cost?: number;
   };
-  /** Answers to the extra `auto` mode questions, when all of them are present. */
-  readonly signals?: AutoSignals;
+  /** Answers to the extra `auto` mode questions that the model actually returned (may be partial). */
+  readonly signals?: Partial<AutoSignals>;
   /** Short written justification. Only chat judges provide one. */
   readonly rationale?: string;
 }
@@ -226,10 +226,66 @@ export function buildClefState(input: ClefEvaluationInput): string {
   return truncate(lines.join("\n"), MAX_STATE_CHARS);
 }
 
-function parseSignals(answers: Record<string, unknown>): AutoSignals | undefined {
-  const entries = AUTO_SIGNALS.map((name) => [name, (answers[name] as { noul?: unknown } | undefined)?.noul] as const);
-  if (!entries.every(([, value]) => isFiniteNum(value))) return undefined;
-  return Object.fromEntries(entries) as AutoSignals;
+function parseSignals(answers: Record<string, unknown>): Partial<AutoSignals> | undefined {
+  const found: Partial<Record<AutoSignal, number>> = {};
+  for (const name of AUTO_SIGNALS) {
+    const noul = (answers[name] as { noul?: unknown } | undefined)?.noul;
+    if (isFiniteNum(noul) && noul >= 0 && noul <= 1) found[name] = noul;
+  }
+  return Object.keys(found).length > 0 ? found : undefined;
+}
+
+/** Extra `auto` signal names the judge response did not answer with a probability. */
+export function missingAutoSignals(response: ClefSystemOneResponse): AutoSignal[] {
+  return AUTO_SIGNALS.filter((name) => !isFiniteNum(response.signals?.[name]));
+}
+
+/**
+ * One short follow-up for just the missing `auto` noul questions on a decision endpoint, so one
+ * omitted/refused signal never drops `auto` mode back to the prompt-happy regular policy.
+ * Chat judges are skipped (partial defaults cover them); every failure returns `{}`.
+ */
+export async function queryMissingAutoSignals(
+  state: string,
+  missing: readonly AutoSignal[],
+  config: ClefGuardConfig,
+  deps: { readonly fetchImpl?: typeof fetch; readonly env?: NodeJS.ProcessEnv; readonly disableDotEnv?: boolean } = {},
+): Promise<Partial<AutoSignals>> {
+  if (missing.length === 0 || usesChatJudge(config)) return {};
+  const apiKey = resolveApiKey(config, deps.env, {
+    disableDotEnv: deps.disableDotEnv ?? deps.env !== undefined,
+  });
+  if (!apiKey) return {};
+  const fetchFn = deps.fetchImpl ?? globalThis.fetch;
+  const questions = Object.fromEntries(missing.map((name) => [name, AUTO_QUESTIONS[name]]));
+  const openrouter = config.provider === "openrouter";
+  try {
+    const res = await fetchFn(config.endpoint, {
+      method: "POST",
+      headers: openrouter
+        ? buildOpenRouterHeaders(apiKey, config)
+        : { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: config.model,
+        state,
+        questions,
+        ...(openrouter && config.openrouterProvider ? { provider: config.openrouterProvider } : {}),
+      }),
+      signal: AbortSignal.timeout(Math.min(config.timeoutMs, 5_000)),
+    });
+    if (!res.ok) return {};
+    const json = (await res.json()) as { answers?: Record<string, unknown> } | null;
+    const answers = json?.answers;
+    if (!answers || typeof answers !== "object") return {};
+    const found: Partial<Record<AutoSignal, number>> = {};
+    for (const name of missing) {
+      const noul = (answers[name] as { noul?: unknown } | undefined)?.noul;
+      if (isFiniteNum(noul) && noul >= 0 && noul <= 1) found[name] = noul;
+    }
+    return found;
+  } catch {
+    return {};
+  }
 }
 
 function isFiniteNum(v: unknown): v is number {

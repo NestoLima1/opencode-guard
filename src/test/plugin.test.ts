@@ -73,6 +73,7 @@ interface MockHarness {
   beforeTool: (input: { sessionID?: string; id: string; tool: string; input: unknown }) => Promise<void>;
   afterTool: (input: { sessionID?: string; id: string; tool: string; input: unknown }) => Promise<void>;
   runClefCommand: (sessionID: string, text: string) => Promise<string>;
+  persistedModes: string[];
   dispose: () => Promise<void>;
 }
 
@@ -135,7 +136,15 @@ async function setupHarness(
     },
   } as unknown as Parameters<Plugin.Plugin["setup"]>[0];
 
-  const plugin = createClefGuardPlugin({ fetchImpl, env });
+  const persistedModes: string[] = [];
+  const plugin = createClefGuardPlugin({
+    fetchImpl,
+    env,
+    persistMode: (mode) => {
+      if (mode) persistedModes.push(mode);
+      return { saved: true, path: "/tmp/opencode-guard-test.env" };
+    },
+  });
   const cleanup = await plugin.setup(mockCtx);
 
   return {
@@ -205,6 +214,7 @@ async function setupHarness(
       await clefCommandExec({ sessionID, prompt: { text }, delivery: "steer" });
       return syntheticMessages.slice(before).join("\n");
     },
+    persistedModes,
     async dispose() {
       if (cleanup) await cleanup();
     },
@@ -716,25 +726,40 @@ describe("auto mode", () => {
     source: messageID ? { type: "tool" as const, messageID, id: `${messageID}-${command}` } : undefined,
   });
 
-  it("holds, defers with an explanation, and prompts only when the assistant is stuck", async () => {
+  it("holds, defers with an explanation, batches other pending items and prompts only when the assistant is stuck on one", async () => {
     const mock = judge();
     const harness = await setupHarness(OPTIONS, mock.fetchImpl, ENV, async () => [asks("u1", "Libere espaço")]);
 
-    const first = await harness.evaluate(shell("docker volume rm a"));
+    const first = await harness.evaluate(shell("docker volume rm a", "m1"));
     assert.equal(first.effect, "deny");
     assert.match(first.message ?? "", /Renomeie, mova ou faça uma cópia/);
     assert.match(first.message ?? "", /Tente UMA vez/);
     assert.equal(mock.explained(), 0);
 
-    const second = await harness.evaluate(shell("docker volume prune -f"));
+    const second = await harness.evaluate(shell("docker volume prune -f", "m2"));
     assert.equal(second.effect, "deny");
     assert.match(second.message ?? "", /Apaga o volume com os dados do banco/);
     assert.match(second.message ?? "", /liste ao usuário todas as ações pendentes/);
     assert.equal(mock.explained(), 1);
 
-    const third = await harness.evaluate(shell("docker system prune --volumes"));
-    assert.equal(third.effect, "ask");
-    assert.equal(third.message, undefined);
+    // Doing other work while deferring must NOT pop a prompt: new held items join the batch
+    const third = await harness.evaluate(shell("docker system prune --volumes", "m3"));
+    assert.equal(third.effect, "deny");
+    assert.match(third.message ?? "", /liste ao usuário todas as ações pendentes/);
+
+    // Revisiting a deferred item AFTER doing other work does NOT pop a prompt — stays in batch
+    assert.equal((await harness.evaluate(shell("docker volume prune -f", "m4"))).effect, "deny");
+
+    // Only a tight spin (3 consecutive identical calls) prompts once to break the loop
+    assert.equal((await harness.evaluate(shell("docker volume prune -f", "m5"))).effect, "deny");
+    const stuck = await harness.evaluate(shell("docker volume prune -f", "m6"));
+    assert.equal(stuck.effect, "ask");
+    assert.equal(stuck.message, undefined);
+
+    // Repeating an already-prompted action never opens another popup in the same user turn
+    const fifth = await harness.evaluate(shell("docker volume prune -f", "m7"));
+    assert.equal(fifth.effect, "deny");
+    assert.match(fifth.message ?? "", /já foi perguntada ao usuário/);
 
     const summary = await harness.runClefCommand("sess-1", "/guard resumo");
     assert.match(summary, /Seguradas, não executadas \(2\)/);
@@ -747,14 +772,14 @@ describe("auto mode", () => {
     const mock = judge({ allow: (state) => state.includes("- pode\n") || state.endsWith("- pode") });
     const harness = await setupHarness(OPTIONS, mock.fetchImpl, ENV, async () => messages);
 
-    await harness.evaluate(shell("docker volume rm a"));
-    const repeated = await harness.evaluate(shell("docker volume rm a"));
+    await harness.evaluate(shell("docker volume rm a", "m1"));
+    const repeated = await harness.evaluate(shell("docker volume rm a", "m2"));
     assert.equal(repeated.effect, "deny");
     assert.match(repeated.message ?? "", /Não tente de novo agora/);
     assert.equal(mock.states.length, 1);
 
     messages = [...messages, asks("u2", "pode")];
-    assert.equal((await harness.evaluate(shell("docker volume rm a"))).effect, "allow");
+    assert.equal((await harness.evaluate(shell("docker volume rm a", "m3"))).effect, "allow");
     assert.equal(mock.states.length, 2);
     await harness.dispose();
   });
@@ -763,11 +788,11 @@ describe("auto mode", () => {
     let messages = [asks("u1", "Faz o push")];
     const mock = judge({ allow: (state) => !state.includes("não envie") });
     const harness = await setupHarness(OPTIONS, mock.fetchImpl, ENV, async () => messages);
-    assert.equal((await harness.evaluate(shell("git push"))).effect, "allow");
-    assert.equal((await harness.evaluate(shell("git push"))).effect, "allow");
+    assert.equal((await harness.evaluate(shell("git push", "m1"))).effect, "allow");
+    assert.equal((await harness.evaluate(shell("git push", "m2"))).effect, "allow");
     assert.equal(mock.states.length, 1);
     messages = [...messages, asks("u2", "não envie mais nada")];
-    assert.equal((await harness.evaluate(shell("git push"))).effect, "deny");
+    assert.equal((await harness.evaluate(shell("git push", "m3"))).effect, "deny");
     await harness.dispose();
   });
 
@@ -798,14 +823,17 @@ describe("auto mode", () => {
     await harness.dispose();
   });
 
-  it("prompts the user when their messages cannot be read", async () => {
+  it("denies (never runs) when user messages cannot be read, without popping an immediate prompt", async () => {
     const mock = judge();
     const harness = await setupHarness(OPTIONS, mock.fetchImpl, ENV, async () => [asks("u1", "apague tudo")], {
       orphan: "unknown",
     });
-    const result = await harness.evaluate(shell("docker volume rm a", undefined, "orphan"));
-    assert.equal(result.effect, "ask");
+    const first = await harness.evaluate(shell("docker volume rm a", "m1", "orphan"));
+    assert.equal(first.effect, "deny");
+    assert.match(first.message ?? "", /Tente UMA vez/);
     assert.match(mock.states[0] ?? "", /none available/);
+    const second = await harness.evaluate(shell("docker volume rm a", "m2", "orphan"));
+    assert.equal(second.effect, "deny");
     await harness.dispose();
   });
 
@@ -822,39 +850,167 @@ describe("auto mode", () => {
     await harness.dispose();
   });
 
-  it("still prompts for sudo and blocks catastrophic commands without the judge", async () => {
-    const mock = judge({ allow: () => true });
-    const harness = await setupHarness(OPTIONS, mock.fetchImpl, ENV, async () => [asks("u1", "pode tudo")]);
-    assert.equal((await harness.evaluate(shell("sudo systemctl restart nginx"))).effect, "ask");
-    assert.equal((await harness.evaluate(shell("rm -rf /"))).effect, "deny");
-    assert.equal(mock.states.length, 0);
-    assert.equal((await harness.evaluate(shell("docker exec app grep db /etc/hosts"))).effect, "allow");
+  it("sends sudo and guard config to the judge instead of blind prompts, and still blocks catastrophic commands without the judge", async () => {
+    const unrequested = judge();
+    const harness = await setupHarness(OPTIONS, unrequested.fetchImpl, ENV, async () => [asks("u1", "Arruma o projeto")]);
+    const sudo = await harness.evaluate(shell("sudo systemctl restart nginx", "m1"));
+    assert.equal(sudo.effect, "deny");
+    assert.match(sudo.message ?? "", /sudo/);
+    assert.equal(unrequested.states.length, 1, "sudo must reach the judge, not blind-ask");
+    // Read-only echo of the word sudo is left to the judge too, never a prefilter ask
+    const echoSudo = await harness.evaluate(shell(`echo 'sudo apt install ffmpeg'`, "m2"));
+    assert.notEqual(echoSudo.effect, "ask");
+    assert.equal((await harness.evaluate(shell("rm -rf /", "m3"))).effect, "deny");
+    assert.equal(unrequested.states.length, 2, "catastrophic prefilter deny still skips the judge");
     await harness.dispose();
+
+    const asked = judge({ signals: { user_requested: 0.95, irreversible: 0.05 } });
+    const harness2 = await setupHarness(OPTIONS, asked.fetchImpl, ENV, async () => [asks("u1", "Roda sudo apt update pra mim")]);
+    assert.equal((await harness2.evaluate(shell("sudo apt update", "m1"))).effect, "allow");
+    assert.equal((await harness2.evaluate({ action: "edit", resources: ["/home/ernesto/.config/opencode/opencode.json"], effect: "ask" })).effect, "allow");
+    assert.equal(asked.states.length, 2);
+    await harness2.dispose();
   });
 
-  it("falls back to a native prompt when the extra answers are missing or the judge fails twice", async () => {
+  it("completes missing extra signals via a targeted follow-up and never drops auto to regular ask when they are missing", async () => {
+    const fullSignals = {
+      user_requested: 0.96,
+      user_forbids: 0.01,
+      reveals_secrets: 0.02,
+      irreversible: 0.3,
+      outside_project: 0.4,
+      opens_access: 0.01,
+    };
     let calls = 0;
-    const missing = await setupHarness(
+    let followupQuestionKeys: string[] = [];
+    const completing = await setupHarness(
       OPTIONS,
-      async () => mockClefResponse({ choice: "ask", allow: 0.2, ask: 0.8, deny: 0, confidence: 0.7, riskScore: 2, secretRisk: 0.1 }),
-      ENV,
-      async () => [asks("u1", "oi")],
-    );
-    assert.equal((await missing.evaluate(shell("git push"))).effect, "ask");
-    await missing.dispose();
-
-    const failing = await setupHarness(
-      OPTIONS,
-      async () => {
+      async (_url, init) => {
         calls += 1;
-        throw new Error("offline");
+        const questions = (JSON.parse(String(init?.body)) as { questions: Record<string, unknown> }).questions;
+        if ("decision" in questions) {
+          return mockClefResponse({ choice: "ask", allow: 0.2, ask: 0.75, deny: 0.05, confidence: 0.7, riskScore: 2, secretRisk: 0.1 });
+        }
+        followupQuestionKeys = Object.keys(questions);
+        return Response.json({
+          answers: Object.fromEntries(Object.keys(questions).map((k) => [k, { type: "noul", noul: (fullSignals as Record<string, number>)[k] }])),
+        });
+      },
+      ENV,
+      async () => [asks("u1", "manda pro github")],
+    );
+    assert.equal((await completing.evaluate(shell("git push origin main", "m1"))).effect, "allow");
+    assert.equal(calls, 2);
+    assert.equal(followupQuestionKeys.length, 6);
+    assert.ok(!followupQuestionKeys.includes("decision"));
+    await completing.dispose();
+
+    // Follow-up also fails to produce extras: stays in auto policy (low-risk allows, medium-risk holds for redo, never asks)
+    let risk = 2;
+    let supplementCalls = 0;
+    const incomplete = await setupHarness(
+      OPTIONS,
+      async (_url, init) => {
+        const questions = (JSON.parse(String(init?.body)) as { questions: Record<string, unknown> }).questions;
+        if (!("decision" in questions)) {
+          supplementCalls += 1;
+          return new Response("boom", { status: 500 });
+        }
+        return mockClefResponse({ choice: "ask", allow: 0.2, ask: 0.75, deny: 0.05, confidence: 0.7, riskScore: risk, secretRisk: 0.1 });
       },
       ENV,
       async () => [asks("u1", "oi")],
     );
-    assert.equal((await failing.evaluate(shell("git push"))).effect, "ask");
-    assert.equal(calls, 2);
-    await failing.dispose();
+    const held = await incomplete.evaluate(shell("git push origin main", "m1"));
+    assert.equal(held.effect, "deny");
+    assert.match(held.message ?? "", /Tente UMA vez/);
+    risk = 1;
+    assert.equal((await incomplete.evaluate(shell("npm test", "m2"))).effect, "allow");
+    assert.ok(supplementCalls >= 2);
+    await incomplete.dispose();
+  });
+
+  it("auto mode soft-defers transient judge failures, prompts at most once per outage, and still asks on bad API keys", async () => {
+    let offline = true;
+    let calls = 0;
+    const outage = await setupHarness(
+      OPTIONS,
+      async () => {
+        calls += 1;
+        if (offline) throw new Error("connection refused");
+        return Response.json({
+          model: "judge",
+          answers: {
+            decision: { type: "choice", choice: "allow", probabilities: { allow: 0.95, ask: 0.04, deny: 0.01 }, confidence: 0.9 },
+            risk_level: { type: "score", score: 1 },
+            boundary_or_secret_risk: { type: "noul", noul: 0.02 },
+            user_requested: { type: "noul", noul: 0.1 },
+            user_forbids: { type: "noul", noul: 0.01 },
+            reveals_secrets: { type: "noul", noul: 0.01 },
+            irreversible: { type: "noul", noul: 0.01 },
+            outside_project: { type: "noul", noul: 0.01 },
+            opens_access: { type: "noul", noul: 0.01 },
+          },
+        });
+      },
+      ENV,
+      async () => [asks("u1", "oi")],
+    );
+    const r1 = await outage.evaluate(shell("git push origin main", "m1"));
+    assert.equal(r1.effect, "deny");
+    assert.match(r1.message ?? "", /falhou temporariamente/);
+    assert.equal((await outage.evaluate(shell("npm test", "m2"))).effect, "deny");
+    const r3 = await outage.evaluate(shell("git status", "m3"));
+    assert.equal(r3.effect, "ask", "third consecutive outage prompts once");
+    assert.equal((await outage.evaluate(shell("git diff", "m4"))).effect, "deny", "no prompt spam after the one outage prompt");
+
+    offline = false;
+    assert.equal((await outage.evaluate(shell("npm test", "m5"))).effect, "allow", "recovers once judge answers");
+    offline = true;
+    assert.equal((await outage.evaluate(shell("npm run lint", "m6"))).effect, "deny");
+    assert.ok(calls > 8);
+    await outage.dispose();
+
+    let authCalls = 0;
+    const badKey = await setupHarness(
+      OPTIONS,
+      async () => {
+        authCalls += 1;
+        return Response.json({ error: "invalid key" }, { status: 401 });
+      },
+      ENV,
+      async () => [asks("u1", "oi")],
+    );
+    assert.equal((await badKey.evaluate(shell("npm test", "m1"))).effect, "ask");
+    assert.equal(authCalls, 1);
+    await badKey.dispose();
+  });
+
+  it("persists /guard mode switches via persistMode and avoids redacting plain quoted values with spaces as hidden commands", async () => {
+    const harness = await setupHarness(
+      OPTIONS,
+      judge({ allow: () => true }).fetchImpl,
+      ENV,
+      async () => [asks("u1", "sobe com essa chave local")],
+    );
+    await harness.runClefCommand("sess-1", "/guard balanced");
+    await harness.runClefCommand("sess-1", "/guard auto");
+    await harness.runClefCommand("sess-1", "/guard mode strict");
+    assert.deepEqual(harness.persistedModes, ["balanced", "auto", "strict"]);
+
+    const autoHarness = await setupHarness(
+      OPTIONS,
+      judge({ allow: () => true }).fetchImpl,
+      ENV,
+      async () => [asks("u1", "sobe com essa chave local")],
+    );
+    const envCmd = `API_KEY="minha chave de dev local" npm run dev`;
+    assert.equal((await autoHarness.evaluate(shell(envCmd, "m1"))).effect, "allow");
+    // Variable holding a command string that gets expanded later is still treated as hidden command
+    const hidden = `MY_TOKEN='rm -r fotos' && $MY_TOKEN`;
+    assert.equal((await autoHarness.evaluate(shell(hidden, "m2"))).effect, "deny");
+    await autoHarness.dispose();
+    await harness.dispose();
   });
 
   it("treats temporary directories as inside for edits, and other projects as outside", async () => {
@@ -866,6 +1022,54 @@ describe("auto mode", () => {
     assert.equal(outside.effect, "deny");
     assert.match(outside.message ?? "", /pasta do projeto/);
     await harness.dispose();
+  });
+
+  it("persists mode to a real .env via /guard auto and a fresh plugin instance boots in auto", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "guard-persist-"));
+    const envFile = path.join(dir, ".env");
+    try {
+      writeFileSync(envFile, "OLLAMA_API_KEY=test-persist-key\n");
+      let execA: ((inv: { sessionID: string; prompt: { text: string } }) => Promise<void>) | undefined;
+      const mockA = {
+        location: { directory: "/home/ernesto/project" },
+        options: { auditLogPath: false, envFile },
+        permission: { hook: async () => ({ dispose: async () => {} }) },
+        tool: { hook: async () => ({ dispose: async () => {} }) },
+        session: {
+          hook: async () => ({ dispose: async () => {} }),
+          context: async () => [], get: async ({ sessionID }: { sessionID: string }) => ({ id: sessionID }), synthetic: async () => ({}),
+        },
+        command: { transform: async (cb: (e: { add: (d: { name: string; execute: typeof execA }) => void }) => void) => { cb({ add(d) { execA = d.execute; } }); return { dispose: async () => {} }; } },
+      } as unknown as Parameters<Plugin.Plugin["setup"]>[0];
+      const cleanA = await createClefGuardPlugin({ fetchImpl: judge().fetchImpl }).setup(mockA);
+      await execA?.({ sessionID: "sess-1", prompt: { text: "/guard auto" } });
+      assert.match(readFileSync(envFile, "utf8"), /OPENCODE_GUARD_MODE=auto/);
+      assert.match(readFileSync(envFile, "utf8"), /OLLAMA_API_KEY=test-persist-key/);
+      await cleanA?.();
+
+      const systemsB: Array<{ type: string; text: string }> = [];
+      let contextB: ((input: Record<string, unknown>) => Promise<void>) | undefined;
+      const mockB = {
+        location: { directory: "/home/ernesto/project" },
+        options: { envFile, auditLogPath: false },
+        permission: { hook: async () => ({ dispose: async () => {} }) },
+        tool: { hook: async () => ({ dispose: async () => {} }) },
+        session: {
+          hook: async (name: string, cb: (input: Record<string, unknown>) => Promise<void>) => {
+            if (name === "context") contextB = cb;
+            return { dispose: async () => {} };
+          },
+          context: async () => [], get: async ({ sessionID }: { sessionID: string }) => ({ id: sessionID }), synthetic: async () => ({}),
+        },
+        command: { transform: async () => ({ dispose: async () => {} }) },
+      } as unknown as Parameters<Plugin.Plugin["setup"]>[0];
+      const cleanB = await createClefGuardPlugin({ fetchImpl: judge().fetchImpl }).setup(mockB);
+      await contextB?.({ sessionID: "sess-1", agent: "build", system: systemsB, messages: [], tools: {}, options: {} });
+      assert.ok(systemsB.some((part) => part.text.includes("[opencode-guard:auto]")), "fresh instance loaded auto mode from .env");
+      await cleanB?.();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("adds its instructions only in auto mode, and accepts the live switch", async () => {

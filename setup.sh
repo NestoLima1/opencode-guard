@@ -7,6 +7,7 @@
 #   ./setup.sh modelo             escolhe o modelo de decisão do plugin
 #   ./setup.sh modelo liquid/d1.3             usa um modelo de decisão do OpenRouter
 #   ./setup.sh modelo ollama nome:tag         usa um modelo compatível com System One
+#   ./setup.sh modo auto                      salva o modo no .env (vale depois de reiniciar)
 #   ./setup.sh chave              troca a chave de API (do Ollama ou do OpenRouter)
 #   ./setup.sh chave openrouter   troca direto a chave do OpenRouter (ou: chave ollama)
 #   ./setup.sh desinstalar        tira o plugin do OpenCode
@@ -135,22 +136,30 @@ chave_valida() {
   return 0
 }
 
-# Salva a chave no .env do plugin, mantendo o resto do arquivo como estava.
-# $1 = nome da variável, $2 = chave.
-salvar_chave() {
+# Salva (ou apaga, quando $2 é vazio) uma variável no .env do plugin, mantendo o resto do arquivo.
+# $1 = nome da variável, $2 = valor.
+salvar_variavel() {
   local variavel="$1" resto=""
   if [ -f "$CHAVE_DO_PLUGIN" ]; then
     chmod 600 "$CHAVE_DO_PLUGIN"
-    resto="$(grep -vE "^[[:space:]]*(export[[:space:]]+)?${variavel}[[:space:]]*=" "$CHAVE_DO_PLUGIN" || true)"
+    if [ "$variavel" = "OPENCODE_GUARD_MODE" ]; then
+      resto="$(grep -vE "^[[:space:]]*(export[[:space:]]+)?(OPENCODE_GUARD_MODE|OPENCODE_CLEF_MODE)[[:space:]]*=" "$CHAVE_DO_PLUGIN" || true)"
+    else
+      resto="$(grep -vE "^[[:space:]]*(export[[:space:]]+)?${variavel}[[:space:]]*=" "$CHAVE_DO_PLUGIN" || true)"
+    fi
   fi
   (
     umask 077
     {
       if [ -n "$resto" ]; then printf '%s\n' "$resto"; fi
-      printf '%s=%s\n' "$variavel" "$2"
+      if [ -n "$2" ]; then printf '%s=%s\n' "$variavel" "$2"; fi
     } >"$CHAVE_DO_PLUGIN"
   )
   chmod 600 "$CHAVE_DO_PLUGIN"
+}
+
+salvar_chave() {
+  salvar_variavel "$1" "$2"
 }
 
 # Pede a chave sem mostrar na tela e deixa a resposta em CHAVE_DIGITADA.
@@ -192,7 +201,9 @@ Plugin $NOME para o OpenCode
 Como usar (dentro da pasta do plugin):
   ./setup.sh                           instala ou atualiza o plugin
   ./setup.sh instalar [provedor] [ID]  instala com o modelo escolhido
+  ./setup.sh modo auto                deixa no modo auto também depois de reiniciar o OpenCode
   ./setup.sh modelo [provedor] [ID]    escolhe ou troca o modelo de decisão
+  ./setup.sh modo [MODO]              escolhe e salva o modo (strict, balanced, permissive, auto ou padrao)
   ./setup.sh chave [provedor]          troca a chave do Ollama ou do OpenRouter
   ./setup.sh desinstalar               tira o plugin do OpenCode
   ./setup.sh ajuda                     mostra esta ajuda
@@ -564,8 +575,70 @@ configurar() {
     printf '\nQuase lá! Falta só o ajuste manual que aparece acima.\n\n'
   else
     printf '\nPronto! O plugin %s está configurado.\n%s\n' "$NOME" "$DICA_FINAL"
-    printf 'Para trocar o modelo: ./setup.sh modelo\nPara trocar a chave: ./setup.sh chave\n\n'
+    printf 'Para trocar o modelo: ./setup.sh modelo\nPara trocar o modo: ./setup.sh modo\nPara trocar a chave: ./setup.sh chave\n\n'
   fi
+}
+
+# =============================================================================
+# Trocar o modo de permissão (persistente no .env do plugin)
+# =============================================================================
+normalizar_modo() {
+  case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
+    strict) printf 'strict' ;;
+    balanced | balance) printf 'balanced' ;;
+    permissive | perm) printf 'permissive' ;;
+    auto) printf 'auto' ;;
+    padrao | default | limpar | clear | remover) printf 'padrao' ;;
+    *) return 1 ;;
+  esac
+}
+
+configurar_modo() {
+  local pedido="${1:-}" modo=""
+  printf 'Modo do plugin %s\n' "$NOME"
+  [ "$#" -le 1 ] || falha "Use: ./setup.sh modo <strict|balanced|permissive|auto>"
+
+  if [ -z "$pedido" ]; then
+    tem_terminal || falha "Informe o modo sem terminal: ./setup.sh modo auto (ou strict, balanced, permissive, padrao)"
+    echo
+    echo "  1) strict     (mais rígido)"
+    echo "  2) balanced   (padrão: aprova fluxo local limpo, pergunta em risco moderado)"
+    echo "  3) permissive (mais tolerante em risco moderado local)"
+    echo "  4) auto       (quase não pergunta: devolve o duvidoso para a IA refazer)"
+    echo "  5) padrao     (remove o modo salvo no .env e volta ao options.mode ou balanced)"
+    local escolha=""
+    while :; do
+      printf '  Escolha de 1 a 5 (ou só Enter para cancelar): '
+      IFS= read -r escolha </dev/tty || escolha=""
+      escolha="$(printf '%s' "$escolha" | tr -d '[:space:]')"
+      case "$escolha" in
+        "") printf '\nTudo bem, nada mudou.\n\n'; return 0 ;;
+        1) modo=strict; break ;;
+        2) modo=balanced; break ;;
+        3) modo=permissive; break ;;
+        4) modo=auto; break ;;
+        5) modo=padrao; break ;;
+        *) modo="$(normalizar_modo "$escolha" 2>/dev/null || true)"
+           if [ -n "$modo" ]; then break; fi
+           aviso "Escolha de 1 a 5." ;;
+      esac
+    done
+  else
+    modo="$(normalizar_modo "$pedido")" || falha "Modo inválido '$pedido'. Use strict, balanced, permissive, auto ou padrao."
+  fi
+
+  if [ "$modo" = "padrao" ]; then
+    salvar_variavel OPENCODE_GUARD_MODE ""
+    ok "Modo salvo removido de $CHAVE_DO_PLUGIN. Vale options.mode do opencode.json ou o padrão (balanced)."
+  else
+    salvar_variavel OPENCODE_GUARD_MODE "$modo"
+    ok "Modo '$modo' salvo em $CHAVE_DO_PLUGIN (vale depois de reiniciar o OpenCode)."
+  fi
+  if [ -n "${OPENCODE_GUARD_MODE:-}${OPENCODE_CLEF_MODE:-}" ]; then
+    aviso "OPENCODE_GUARD_MODE está exportada no ambiente deste terminal e tem prioridade sobre o .env quando o OpenCode é aberto com ela."
+  fi
+  recarregar_opencode
+  printf '\nPronto! No OpenCode, /guard status mostra o modo ativo.\n\n'
 }
 
 # =============================================================================
@@ -1223,6 +1296,7 @@ principal() {
   case "$(printf '%s' "$modo" | tr '[:upper:]' '[:lower:]')" in
     instalar | install | atualizar | update) configurar instalar "$@" ;;
     modelo | model) configurar modelo "$@" ;;
+    modo | mode) configurar_modo "$@" ;;
     chave | trocar-chave | key) trocar_chave "${1:-}" ;;
     desinstalar | uninstall | remover | remove) desinstalar ;;
     ajuda | help | -h | --help) mostrar_ajuda ;;

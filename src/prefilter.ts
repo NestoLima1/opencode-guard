@@ -6,6 +6,10 @@ export interface PrefilterResult {
   readonly effect?: "deny" | "ask";
   readonly rule?: string;
   readonly reason?: string;
+  /** `auto` mode: the command mentions privilege escalation; the judge decides with user context instead of a blind ask. */
+  readonly privilegeEscalation?: boolean;
+  /** `auto` mode: touches OpenCode/guard settings; held only when the user did not ask for it. */
+  readonly guardConfig?: boolean;
 }
 
 export interface WorkspaceBoundaryAnalysis {
@@ -168,15 +172,21 @@ export function analyzeWorkspaceBoundary(
   };
 }
 
-/** Rules that still prompt the user in `auto` mode; the judge handles the other "ask" rules there. */
-const FIXED_ASK_RULES: readonly PatternRule[] = [
-  ...FORCE_ASK_SHELL_RULES.filter((rule) => rule.id === "privilege-escalation"),
-  {
-    id: "guard-config",
-    regex: /\.config\/opencode(?:\/|$|[\s"'`;|&])/i,
-    reason: "Changing OpenCode or guard settings requires manual approval",
-  },
-];
+const GUARD_CONFIG_REGEX = /\.config\/opencode(?:\/|$|[\s"'`;|&])/i;
+const PRIVILEGE_REGEX: RegExp =
+  FORCE_ASK_SHELL_RULES.find((rule) => rule.id === "privilege-escalation")?.regex ?? /(?:sudo|doas)\s+/i;
+/** Pure text commands that only print/search text — a quoted "sudo ..." inside them is not an elevation. */
+const TEXT_INSPECTION_SHELL = /^\s*(?:echo|printf|grep|egrep|fgrep|rg|ag|cat|head|tail)\b/i;
+const PIPE_TO_EXECUTION = /\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|xargs|python3?|node)\b/i;
+const READONLY_TEXT_SHELL = /^\s*(?:grep|egrep|fgrep|rg|ag|cat|head|tail|ls|find|echo|printf)\b/i;
+const SHELL_WRITES = />>?|\bsed\s+-i\b|\btee\b|\brm\b|\bmv\b|\bcp\b|\bchmod\b|\bchown\b/;
+
+/**
+ * `auto` mode sends `sudo` and OpenCode/guard config touches to the judge instead of forcing an immediate
+ * prompt. Only user-configured `extraAskPatterns` still force a prompt there; the judge's unrequested
+ * holds for privilege escalation and guard config still prevent silent changes.
+ */
+const FIXED_ASK_RULES: readonly PatternRule[] = [];
 
 export function runPrefilter(
   action: string,
@@ -187,6 +197,24 @@ export function runPrefilter(
   const extraAsk = compileExtraRules(config.extraAskPatterns, "extra-ask");
 
   const shell = isShellAction(action);
+  const privilegeEscalation =
+    shell &&
+    resources.some((item) => {
+      const target = item.trim();
+      if (!PRIVILEGE_REGEX.test(target)) return false;
+      if (TEXT_INSPECTION_SHELL.test(target) && !PIPE_TO_EXECUTION.test(target)) return false;
+      return true;
+    });
+  const guardConfig = resources.some((item) => {
+    const target = item.trim();
+    if (!GUARD_CONFIG_REGEX.test(target)) return false;
+    if (shell) {
+      if (READONLY_TEXT_SHELL.test(target) && !SHELL_WRITES.test(target)) return false;
+      return true;
+    }
+    return isEditAction(action);
+  });
+  const flags = { privilegeEscalation, guardConfig };
 
   for (const resource of resources) {
     const target = resource.trim();
@@ -196,13 +224,13 @@ export function runPrefilter(
     if (shell) {
       for (const rule of HARD_DENY_SHELL_RULES) {
         if (rule.regex.test(target)) {
-          return { matched: true, effect: "deny", rule: rule.id, reason: rule.reason };
+          return { matched: true, effect: "deny", rule: rule.id, reason: rule.reason, ...flags };
         }
       }
     }
     for (const rule of extraDeny) {
       if (rule.regex.test(target)) {
-        return { matched: true, effect: "deny", rule: rule.id, reason: rule.reason };
+        return { matched: true, effect: "deny", rule: rule.id, reason: rule.reason, ...flags };
       }
     }
 
@@ -211,15 +239,15 @@ export function runPrefilter(
       config.mode === "auto" ? FIXED_ASK_RULES : shell ? FORCE_ASK_SHELL_RULES : SENSITIVE_FILE_PATH_PATTERNS;
     for (const rule of askRules) {
       if (rule.regex.test(target)) {
-        return { matched: true, effect: "ask", rule: rule.id, reason: rule.reason };
+        return { matched: true, effect: "ask", rule: rule.id, reason: rule.reason, ...flags };
       }
     }
     for (const rule of extraAsk) {
       if (rule.regex.test(target)) {
-        return { matched: true, effect: "ask", rule: rule.id, reason: rule.reason };
+        return { matched: true, effect: "ask", rule: rule.id, reason: rule.reason, ...flags };
       }
     }
   }
 
-  return { matched: false };
+  return { matched: false, ...flags };
 }

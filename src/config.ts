@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -207,8 +207,14 @@ function guardEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
 export function resolveConfig(
   rawOptions: Readonly<Record<string, unknown>> = {},
   env: NodeJS.ProcessEnv = process.env,
+  options: { readonly disableDotEnv?: boolean } = {},
 ): ClefGuardConfig {
-  const modeCandidate = guardEnv(env, "MODE") ?? rawOptions.mode;
+  const envFile =
+    typeof rawOptions.envFile === "string" && rawOptions.envFile.trim().length > 0
+      ? expandHomePath(rawOptions.envFile.trim())
+      : undefined;
+  const dotEnvMode = options.disableDotEnv ? undefined : resolveDotEnvMode(dotEnvCandidates(envFile));
+  const modeCandidate = guardEnv(env, "MODE") ?? dotEnvMode ?? rawOptions.mode;
   const mode: GuardMode = isGuardMode(modeCandidate) ? modeCandidate : "balanced";
   const baseThresholds = MODE_PRESETS[mode];
 
@@ -238,10 +244,6 @@ export function resolveConfig(
   const endpoint =
     nonEmptyString(guardEnv(env, "ENDPOINT")) ?? nonEmptyString(rawOptions.endpoint) ?? providerDefaults.endpoint;
   const apiKeyEnv = nonEmptyString(rawOptions.apiKeyEnv) ?? providerDefaults.apiKeyEnv;
-  const envFile =
-    typeof rawOptions.envFile === "string" && rawOptions.envFile.trim().length > 0
-      ? expandHomePath(rawOptions.envFile.trim())
-      : undefined;
 
   const judgeCandidate = guardEnv(env, "JUDGE_TYPE") ?? rawOptions.judgeType;
   const judgeType: JudgeType = judgeCandidate === "decision" || judgeCandidate === "chat" ? judgeCandidate : "auto";
@@ -359,16 +361,70 @@ export function parseDotEnv(content: string): Record<string, string> {
   return result;
 }
 
-function getDefaultEnvFiles(config: ClefGuardConfig): readonly string[] {
+export function dotEnvCandidates(envFile?: string): readonly string[] {
   const candidates: string[] = [];
-  if (config.envFile) {
-    candidates.push(config.envFile);
+  if (envFile) {
+    candidates.push(envFile);
   }
   // Plugin root directory (parent of dist/ or src/)
   const moduleDir = path.dirname(fileURLToPath(import.meta.url));
   candidates.push(path.resolve(moduleDir, "..", ".env"));
   candidates.push(expandHomePath("~/.config/opencode/.env"));
   return candidates;
+}
+
+function getDefaultEnvFiles(config: ClefGuardConfig): readonly string[] {
+  return dotEnvCandidates(config.envFile);
+}
+
+function resolveDotEnvMode(files: readonly string[]): string | undefined {
+  for (const filePath of files) {
+    try {
+      if (!existsSync(filePath)) continue;
+      const parsed = parseDotEnv(readFileSync(filePath, "utf8"));
+      const value = parsed.OPENCODE_GUARD_MODE?.trim() || parsed.OPENCODE_CLEF_MODE?.trim();
+      if (value && isGuardMode(value)) return value;
+    } catch {
+      // Unreadable file: keep looking
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Persists (or removes, when `mode` is null) `OPENCODE_GUARD_MODE` in the same first `.env` file that
+ * `resolveConfig` reads. Keeps every other line (keys, comments) intact and uses restrictive permissions.
+ * Never throws: callers report whether the mode survived for future sessions.
+ */
+export function persistGuardMode(
+  mode: GuardMode | null,
+  envFile?: string,
+): { readonly saved: boolean; readonly path: string; readonly error?: string } {
+  const target = dotEnvCandidates(envFile)[0] ?? expandHomePath("~/.config/opencode/.env");
+  try {
+    const existing = existsSync(target) ? readFileSync(target, "utf8") : "";
+    const kept = existing
+      .split(/\r?\n/)
+      .filter((line) => !/^\s*(?:export\s+)?(?:OPENCODE_GUARD_MODE|OPENCODE_CLEF_MODE)\s*=/i.test(line));
+    while (kept.length > 0 && kept[kept.length - 1]?.trim() === "") kept.pop();
+    if (mode !== null) kept.push(`OPENCODE_GUARD_MODE=${mode}`);
+    const content = kept.length > 0 ? `${kept.join("\n")}\n` : "";
+    const tmp = `${target}.tmp-${process.pid}`;
+    writeFileSync(tmp, content, { encoding: "utf8", mode: 0o600 });
+    try {
+      renameSync(tmp, target);
+    } catch {
+      writeFileSync(target, content, { encoding: "utf8", mode: 0o600 });
+    }
+    try {
+      chmodSync(target, 0o600);
+    } catch {
+      // Windows filesystems may reject POSIX chmod; content is already written
+    }
+    return { saved: true, path: target };
+  } catch (error) {
+    return { saved: false, path: target, error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 export function resolveApiKey(

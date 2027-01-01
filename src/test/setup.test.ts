@@ -334,4 +334,36 @@ describe("setup.sh model selection", { skip: process.platform === "win32" }, () 
     }
     assert.deepEqual(backups(), []);
   });
+
+  it("persists and clears guard mode via setup.sh modo without touching keys, options or config", (t) => {
+    const { config, envFile, run, read, menu } = fixture(t);
+    const cfgText = JSON.stringify({ plugins: [{ package: "x", options: { provider: "ollama", model: "clef:27b" } }] });
+    writeFileSync(config, cfgText);
+    writeFileSync(envFile, "OLLAMA_API_KEY=fake-key-keep\nOPENCODE_CLEF_MODE=strict\n", { mode: 0o600 });
+
+    const out = run(["modo", "auto"]);
+    assert.match(out, /Modo 'auto' salvo/);
+    const envContent = readFileSync(envFile, "utf8");
+    assert.match(envContent, /^OPENCODE_GUARD_MODE=auto$/m);
+    assert.match(envContent, /^OLLAMA_API_KEY=fake-key-keep$/m);
+    assert.doesNotMatch(envContent, /OPENCODE_CLEF_MODE/);
+    assert.equal(read(), cfgText, "setup.sh modo never edits opencode.jsonc");
+    assert.equal(resolveConfig({ envFile }, {}, { disableDotEnv: false }).mode, "auto");
+    assert.equal(resolveConfig({ envFile }, { OPENCODE_GUARD_MODE: "strict" }, { disableDotEnv: false }).mode, "strict");
+
+    run(["chave", "openrouter"], { OPENROUTER_API_KEY: "fake-key-or-nova" });
+    assert.equal(resolveConfig({ envFile }, {}, { disableDotEnv: false }).mode, "auto", "./setup.sh chave must keep saved mode in .env");
+
+    menu("4\n", "modo");
+    assert.equal(resolveConfig({ envFile }, {}, { disableDotEnv: false }).mode, "auto");
+
+    assert.match(run(["modo", "inventado"], {}, 1), /Modo inválido/);
+    run(["modo", "padrao"]);
+    const cleared = readFileSync(envFile, "utf8");
+    assert.doesNotMatch(cleared, /OPENCODE_GUARD_MODE/);
+    assert.match(cleared, /OLLAMA_API_KEY=fake-key-keep/);
+    assert.equal(resolveConfig({ envFile }, {}, { disableDotEnv: false }).mode, "balanced");
+    assert.equal(resolveConfig({ envFile, mode: "permissive" }, {}, { disableDotEnv: false }).mode, "permissive");
+    assert.match(run(["modo"], {}, 1), /Informe o modo/);
+  });
 });

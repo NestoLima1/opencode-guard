@@ -7,6 +7,7 @@ import {
   AutoTracker,
   buildUserContext,
   evaluateAutoVerdict,
+  judgeUnavailableMessage,
   MAX_USER_MESSAGES,
   needsReviewDespiteAllow,
   stopMessage,
@@ -15,12 +16,20 @@ import {
 } from "./auto.js";
 import { AllowDecisionCache } from "./cache.js";
 import { explainHeldAction } from "./chat-client.js";
-import { buildClefState, describeHiddenCommand, queryClef, type ClefEvaluationInput } from "./clef-client.js";
+import {
+  buildClefState,
+  describeHiddenCommand,
+  missingAutoSignals,
+  queryClef,
+  queryMissingAutoSignals,
+  type ClefEvaluationInput,
+} from "./clef-client.js";
 import {
   applyModePreset,
   applyProvider,
   isGuardMode,
   normalizeProvider,
+  persistGuardMode,
   resolveApiKey,
   resolveConfig,
   shouldEvaluateAction,
@@ -35,11 +44,13 @@ import { collectScripts, findOutsidePaths, resolveCommandDir } from "./shell-con
 export interface ClefGuardRuntimeDeps {
   readonly fetchImpl?: typeof fetch;
   readonly env?: NodeJS.ProcessEnv;
+  /** Test seam for mode persistence; defaults to writing the plugin `.env`. */
+  readonly persistMode?: typeof persistGuardMode;
 }
 
 const MAX_TRACKED_SESSIONS = 50;
 const MAX_PENDING_TOOL_CALLS = 100;
-const STORED_CALL_TIMEOUT_MS = 1_500;
+const STORED_CALL_TIMEOUT_MS = 4_000;
 const MAX_INTENT_CHARS = 600;
 const MAX_LABEL_CHARS = 160;
 const MAX_SESSION_DEPTH = 10;
@@ -196,7 +207,16 @@ function handleClefCommand(
   cache: AllowDecisionCache,
   summary: () => string,
   env?: NodeJS.ProcessEnv,
+  persistMode: typeof persistGuardMode = persistGuardMode,
 ): string {
+  const setMode = (nextMode: GuardMode): string => {
+    applyModePreset(config, nextMode);
+    cache.clear();
+    const persisted = persistMode(nextMode, config.envFile);
+    return `[opencode-guard] Mode set to '${nextMode}' (cache cleared${
+      persisted.saved ? `; saved to ${persisted.path}` : "; session only, could not save to .env"
+    }).`;
+  };
   // Invocation prompt.text may be "/guard status" or just "status" depending on host command parser
   const trimmed = rawText.trim().replace(/^\/guard\b/i, "").trim();
   const parts = trimmed ? trimmed.split(/\s+/) : [];
@@ -205,11 +225,7 @@ function handleClefCommand(
 
   // Allow direct mode shortcuts like "/guard balanced", "/guard balance", "/guard strict", "/guard auto"
   const directMode = normalizeGuardModeArg(sub);
-  if (directMode) {
-    applyModePreset(config, directMode);
-    cache.clear();
-    return `[opencode-guard] Mode set to '${directMode}' (cache cleared).`;
-  }
+  if (directMode) return setMode(directMode);
 
   switch (sub) {
     case "status":
@@ -227,9 +243,7 @@ function handleClefCommand(
       if (!resolvedMode) {
         return `[opencode-guard] Invalid mode '${arg ?? ""}'. Use: ${GUARD_MODES}`;
       }
-      applyModePreset(config, resolvedMode);
-      cache.clear();
-      return `[opencode-guard] Mode set to '${resolvedMode}' (cache cleared).`;
+      return setMode(resolvedMode);
     }
     case "explain": {
       const toggle = arg?.toLowerCase();
@@ -290,7 +304,8 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
   return Plugin.define({
     id: "opencode-guard",
     async setup(ctx) {
-      const config = resolveConfig(ctx.options, deps.env);
+      const config = resolveConfig(ctx.options, deps.env, { disableDotEnv: deps.env !== undefined });
+      const persistMode = deps.persistMode ?? persistGuardMode;
       const audit = new AuditLogger(config.auditLogPath);
       const cache = new AllowDecisionCache();
       const tracker = new AutoTracker();
@@ -531,9 +546,11 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
           guidance: string,
           entry: Pick<AuditEntry, "source" | "reason"> & Partial<AuditEntry>,
         ): Promise<void> => {
-          const round = evalCtx.source?.messageID ? String(evalCtx.source.messageID) : undefined;
-          // Without the user's messages they could not authorize it later in the conversation, so ask right away
-          const step = tracker.stopped(turn, actionKey, { kind, label, guidance }, round, turn.messages.length === 0);
+          // Without a message id (parallel calls or non-tool source), group near-simultaneous calls into one round
+          const round = evalCtx.source?.messageID
+            ? String(evalCtx.source.messageID)
+            : `burst:${Math.floor(start / 2_000)}`;
+          const step = tracker.stopped(turn, actionKey, { kind, label, guidance }, round);
           evalCtx.effect = step === "prompt" ? "ask" : "deny";
           if (step !== "prompt") {
             const explanation =
@@ -576,6 +593,31 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
         }
 
         if (!queryResult.ok) {
+          const transient =
+            queryResult.code === "TIMEOUT" ||
+            queryResult.code === "NETWORK_ERROR" ||
+            queryResult.code === "INVALID_RESPONSE" ||
+            (queryResult.code === "HTTP_ERROR" &&
+              queryResult.status !== undefined &&
+              (queryResult.status === 429 || queryResult.status >= 500));
+          // `auto` mode: a transient judge hiccup is not a reason to pop permission prompts. Hold the
+          // action without executing it, let the assistant continue, and prompt at most once per outage.
+          if (autoMode && user && transient) {
+            const outcome = tracker.judgeFailure(user);
+            evalCtx.effect = outcome === "prompt" ? "ask" : "deny";
+            if (outcome !== "prompt") evalCtx.message = judgeUnavailableMessage(queryResult.error);
+            record({
+              source: "fallback",
+              effect: evalCtx.effect,
+              step: outcome === "prompt" ? "prompt" : "defer",
+              reason: queryResult.error,
+              model: config.model,
+              provider: config.provider,
+              context,
+              latencyMs: queryResult.latencyMs,
+            });
+            return;
+          }
           // Fail-safe: keep effect = "ask" and preserve OpenCode's native command display
           evalCtx.effect = "ask";
           record({
@@ -590,7 +632,16 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
           return;
         }
 
-        const { response } = queryResult;
+        if (user) tracker.judgeSuccess(user);
+        const missing = missingAutoSignals(queryResult.response);
+        const fetched =
+          autoMode && missing.length > 0
+            ? await queryMissingAutoSignals(buildClefState(input), missing, config, deps)
+            : {};
+        const response = {
+          ...queryResult.response,
+          signals: missing.length > 0 ? { ...queryResult.response.signals, ...fetched } : queryResult.response.signals,
+        };
         const judged = {
           source: "judge",
           model: response.model || config.model,
@@ -600,12 +651,14 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
           signals: response.signals,
         } as const;
 
-        // 5. Apply calibrated 3-level decision policy
+        // 5. Apply calibrated policy (the `auto` policy never falls back to the prompt-happy regular policy)
         const autoVerdict =
           user &&
           evaluateAutoVerdict(response, config.thresholds, {
             editsOutside: boundary.outsideWorkspace && isEditAction(evalCtx.action),
             incompleteReason,
+            privilegeEscalation: prefilter.privilegeEscalation,
+            guardConfig: prefilter.guardConfig,
           });
         if (user && autoVerdict && autoVerdict.kind !== "allow") {
           await stop(user, autoVerdict.kind, autoVerdict.guidance, {
@@ -651,6 +704,7 @@ export function createClefGuardPlugin(deps: ClefGuardRuntimeDeps = {}): Plugin.P
               cache,
               () => tracker.summary(rootID),
               deps.env,
+              persistMode,
             );
             await ctx.session.synthetic({
               sessionID,
